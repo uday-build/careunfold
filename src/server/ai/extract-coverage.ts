@@ -148,6 +148,7 @@ async function extractCoverageWithOpenRouter(input: CoverageExtractRequest): Pro
 function coverageInstructions(input: CoverageExtractRequest) {
   const people = input.patients.map((person) => `${person.givenName} ${person.familyName}`.trim()).filter(Boolean);
   return [
+    "You extract printed values for the household to review. You do not give billing advice or act for the member.",
     "Extract insurance ID card, summary of benefits, or similar coverage document fields.",
     "Return the same fields a person would type: insurer, plan name, member name, member ID, group ID, coverage start and end dates, covered people, in-network deductibles and out-of-pocket maximums, copays, coinsurance, member services, pharmacy (RXBIN, RXPCN, RXGRP), claims, and provider support.",
     "Use null or empty arrays when a field is not clearly printed. Do not invent a member ID, group ID, dollar amount, date, or phone number.",

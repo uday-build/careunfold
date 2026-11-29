@@ -123,6 +123,7 @@ async function extractVisitWithOpenRouter(input: VisitExtractRequest): Promise<E
 
 function visitInstructions(input: VisitExtractRequest) {
   return [
+    "You extract printed values for the household to review. You do not give billing advice or act for the member.",
     "Extract encounter details and pre-visit intake from a medical bill, explanation of benefits, receipt, after-visit summary, or similar care document.",
     "Return the same fields a person would type: patient name, encounter date, start time, care provider name and role, encounter modality, chief complaint in the patient's words, allergies with reaction severity, and current medications with dosages.",
     "Use null or empty arrays when a field is not clearly present. Do not invent a patient name, date, time, provider, modality, chief complaint, allergy, or medication.",
