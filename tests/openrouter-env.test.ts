@@ -27,6 +27,14 @@ describe("OpenRouter env lookup", () => {
     expect(openRouterConfigured()).toBe(false);
     expect(extractionConfigured()).toBe(false);
   });
+
+  it("treats a runtime OIDC token as enough for extraction", () => {
+    delete process.env.OPENROUTER_API_KEY;
+    delete process.env.AI_GATEWAY_API_KEY;
+    process.env.VERCEL_OIDC_TOKEN = "test-oidc-token";
+    expect(openRouterConfigured()).toBe(false);
+    expect(extractionConfigured()).toBe(true);
+  });
 });
 
 function restore(name: string, value: string | undefined) {

@@ -41,15 +41,22 @@ function gatewayKey(source?: NodeJS.ProcessEnv) {
   return envValue(source, "AI_GATEWAY_API_KEY") || envValue(source, "VERCEL_OIDC_TOKEN");
 }
 
+// Static process.env.NAME mentions keep the secrets in the Vercel function bundle.
+// process.env[name] is the runtime read: Next can inline the static form as empty at
+// build, which is why hosted extraction still failed after the previous lookup change.
+const BUILD_ENV = {
+  OPENROUTER_API_KEY: process.env.OPENROUTER_API_KEY,
+  OPENROUTER_CLASSIFY_MODEL: process.env.OPENROUTER_CLASSIFY_MODEL,
+  OPENROUTER_EXTRACT_MODEL: process.env.OPENROUTER_EXTRACT_MODEL,
+  OPENROUTER_INVESTIGATE_MODEL: process.env.OPENROUTER_INVESTIGATE_MODEL,
+  AI_GATEWAY_API_KEY: process.env.AI_GATEWAY_API_KEY,
+} as const;
+
 function envValue(source: NodeJS.ProcessEnv | undefined, name: EnvName) {
   if (source) return source[name]?.trim() ?? "";
-  // Read each key as process.env.NAME so Next.js keeps runtime secrets available.
-  if (name === "OPENROUTER_API_KEY") return process.env.OPENROUTER_API_KEY?.trim() ?? "";
-  if (name === "OPENROUTER_CLASSIFY_MODEL") return process.env.OPENROUTER_CLASSIFY_MODEL?.trim() ?? "";
-  if (name === "OPENROUTER_EXTRACT_MODEL") return process.env.OPENROUTER_EXTRACT_MODEL?.trim() ?? "";
-  if (name === "OPENROUTER_INVESTIGATE_MODEL") return process.env.OPENROUTER_INVESTIGATE_MODEL?.trim() ?? "";
-  if (name === "AI_GATEWAY_API_KEY") return process.env.AI_GATEWAY_API_KEY?.trim() ?? "";
-  return process.env.VERCEL_OIDC_TOKEN?.trim() ?? "";
+  const fromBuild = name === "VERCEL_OIDC_TOKEN" ? undefined : BUILD_ENV[name];
+  const fromRuntime = process.env[name];
+  return (fromBuild || fromRuntime || "").trim();
 }
 
 type EnvName =
