@@ -3,19 +3,19 @@ import { HttpError } from "../http/errors";
 const OPENROUTER_URL = "https://openrouter.ai/api/v1";
 const DECISIONS_URL = "https://openrouter.ai/api/alpha/decisions";
 
-export function openRouterConfigured(source: NodeJS.ProcessEnv = process.env) {
-  return Boolean(source.OPENROUTER_API_KEY?.trim());
+export function openRouterConfigured(source?: NodeJS.ProcessEnv) {
+  return Boolean(openRouterApiKey(source));
 }
 
-export function extractionConfigured(source: NodeJS.ProcessEnv = process.env) {
-  return openRouterConfigured(source) || Boolean(source.AI_GATEWAY_API_KEY?.trim() || source.VERCEL_OIDC_TOKEN?.trim());
+export function extractionConfigured(source?: NodeJS.ProcessEnv) {
+  return openRouterConfigured(source) || Boolean(gatewayKey(source));
 }
 
-export function openRouterModels(source: NodeJS.ProcessEnv = process.env) {
+export function openRouterModels(source?: NodeJS.ProcessEnv) {
   return {
-    classify: normalizeModelId(source.OPENROUTER_CLASSIFY_MODEL, "typesafe/jev-1.14"),
-    extract: normalizeModelId(source.OPENROUTER_EXTRACT_MODEL, "google/gemini-3.8-flash"),
-    investigate: normalizeModelId(source.OPENROUTER_INVESTIGATE_MODEL, "anthropic/claude-sonnet-5.5"),
+    classify: normalizeModelId(envValue(source, "OPENROUTER_CLASSIFY_MODEL"), "typesafe/jev-1.14"),
+    extract: normalizeModelId(envValue(source, "OPENROUTER_EXTRACT_MODEL"), "google/gemini-3.8-flash"),
+    investigate: normalizeModelId(envValue(source, "OPENROUTER_INVESTIGATE_MODEL"), "anthropic/claude-sonnet-5.5"),
   };
 }
 
@@ -27,11 +27,38 @@ function normalizeModelId(value: string | undefined, fallback: string) {
   return trimmed;
 }
 
-export function requireOpenRouter(source: NodeJS.ProcessEnv = process.env, message = "This look-into step is not configured yet.") {
-  const apiKey = source.OPENROUTER_API_KEY?.trim();
+export function requireOpenRouter(source?: NodeJS.ProcessEnv, message = "This look-into step is not configured yet.") {
+  const apiKey = openRouterApiKey(source);
   if (!apiKey) throw new HttpError(503, "openrouter_unconfigured", message);
   return apiKey;
 }
+
+function openRouterApiKey(source?: NodeJS.ProcessEnv) {
+  return envValue(source, "OPENROUTER_API_KEY");
+}
+
+function gatewayKey(source?: NodeJS.ProcessEnv) {
+  return envValue(source, "AI_GATEWAY_API_KEY") || envValue(source, "VERCEL_OIDC_TOKEN");
+}
+
+function envValue(source: NodeJS.ProcessEnv | undefined, name: EnvName) {
+  if (source) return source[name]?.trim() ?? "";
+  // Read each key as process.env.NAME so Next.js keeps runtime secrets available.
+  if (name === "OPENROUTER_API_KEY") return process.env.OPENROUTER_API_KEY?.trim() ?? "";
+  if (name === "OPENROUTER_CLASSIFY_MODEL") return process.env.OPENROUTER_CLASSIFY_MODEL?.trim() ?? "";
+  if (name === "OPENROUTER_EXTRACT_MODEL") return process.env.OPENROUTER_EXTRACT_MODEL?.trim() ?? "";
+  if (name === "OPENROUTER_INVESTIGATE_MODEL") return process.env.OPENROUTER_INVESTIGATE_MODEL?.trim() ?? "";
+  if (name === "AI_GATEWAY_API_KEY") return process.env.AI_GATEWAY_API_KEY?.trim() ?? "";
+  return process.env.VERCEL_OIDC_TOKEN?.trim() ?? "";
+}
+
+type EnvName =
+  | "OPENROUTER_API_KEY"
+  | "OPENROUTER_CLASSIFY_MODEL"
+  | "OPENROUTER_EXTRACT_MODEL"
+  | "OPENROUTER_INVESTIGATE_MODEL"
+  | "AI_GATEWAY_API_KEY"
+  | "VERCEL_OIDC_TOKEN";
 
 export async function openRouterDecision(body: Record<string, unknown>) {
   return requestJson(DECISIONS_URL, body, "The request could not be classified. Nothing was saved.");
