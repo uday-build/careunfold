@@ -42,6 +42,8 @@ export async function resetData(ctx: AppContext) {
   clearMemoryMailbox();
   await ctx.db.execute(sql`
     TRUNCATE TABLE
+      visit_conversation_message,
+      visit_conversation,
       coverage_document,
       visit_document,
       uploaded_document,

@@ -494,6 +494,43 @@ export const coverageDocument = pgTable(
   (table) => [uniqueIndex("coverage_document_idx").on(table.coverageId, table.documentId)],
 );
 
+export const visitConversation = pgTable(
+  "visit_conversation",
+  {
+    id: uuid("id").primaryKey(),
+    visitId: uuid("visit_id")
+      .notNull()
+      .unique()
+      .references(() => visit.id, { onDelete: "cascade" }),
+    householdId: uuid("household_id")
+      .notNull()
+      .references(() => household.id, { onDelete: "cascade" }),
+    createdByUserId: text("created_by_user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "restrict" }),
+    currentUnderstanding: text("current_understanding"),
+    version: integer("version").notNull().default(1),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull(),
+  },
+  (table) => [index("visit_conversation_household_idx").on(table.householdId)],
+);
+
+export const visitConversationMessage = pgTable(
+  "visit_conversation_message",
+  {
+    id: uuid("id").primaryKey(),
+    conversationId: uuid("conversation_id")
+      .notNull()
+      .references(() => visitConversation.id, { onDelete: "cascade" }),
+    role: text("role").notNull(),
+    content: text("content").notNull(),
+    payload: jsonb("payload").$type<Record<string, unknown> | null>(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
+  },
+  (table) => [index("visit_conversation_message_conversation_idx").on(table.conversationId, table.createdAt)],
+);
+
 export const userRelations = relations(user, ({ many }) => ({
   sessions: many(session),
   accounts: many(account),
@@ -534,6 +571,8 @@ export const schema = {
   uploadedDocument,
   visitDocument,
   coverageDocument,
+  visitConversation,
+  visitConversationMessage,
   userRelations,
   sessionRelations,
   accountRelations,

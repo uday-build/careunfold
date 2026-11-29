@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { and, desc, eq, gt, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, sql } from "drizzle-orm";
 import type { AppDatabase } from "../db/client";
 import {
   accessGrant,
@@ -23,6 +23,8 @@ import {
   uploadedDocument,
   user,
   visit,
+  visitConversation,
+  visitConversationMessage,
   visitDocument,
 } from "../db/schema";
 import { createToken, hashToken, listDevOutbox, type EmailSender } from "../email/delivery";
@@ -39,6 +41,13 @@ import { extractClaimEvidence, type ClaimExtractRequest, type ExtractedClaimFiel
 import { extractCoverageFields, type CoverageExtractRequest, type ExtractedCoverageFields } from "../ai/extract-coverage";
 import { extractVisitFields, type ExtractedVisitFields, type VisitExtractRequest } from "../ai/extract-visit";
 import { investigateBilling, type BillingInvestigation, type InvestigateBillingRequest } from "../ai/investigate-billing";
+import {
+  VISIT_ASK_STARTERS,
+  composeConversationTurn,
+  formatVisitDay,
+  visitConversationOpener,
+  type ConversationTurn,
+} from "../ai/visit-conversation";
 import type { AppEnv } from "../env";
 import { HttpError } from "../http/errors";
 import type { Auth } from "../auth/create-auth";
@@ -57,6 +66,7 @@ import {
   SELF_SCOPES,
   assertRealDate,
   UNKNOWN_PLAN_BENEFITS,
+  conversationUnderstandingSchema,
   coverageSaveSchema,
   documentDetailsSchema,
   documentKindSchema,
@@ -698,7 +708,13 @@ export async function getVisit(ctx: AppContext, actor: Actor, visitId: string) {
   };
 }
 
-export async function askAboutVisit(ctx: AppContext, actor: Actor, visitId: string, raw: unknown) {
+export async function askAboutVisit(
+  ctx: AppContext,
+  actor: Actor,
+  visitId: string,
+  raw: unknown,
+  options: { priorDiscussion?: InvestigateBillingRequest["priorDiscussion"] } = {},
+) {
   requireApproved(actor);
   const input = parseInput(visitAskSchema, raw);
   if (!isUuid(visitId)) throw new HttpError(404, "not_found", "That visit was not found.");
@@ -787,6 +803,7 @@ export async function askAboutVisit(ctx: AppContext, actor: Actor, visitId: stri
     visit: visitContext,
     evidence,
     planPassages: await planPassagesForPatient(ctx, row.householdId, row.patientId),
+    priorDiscussion: options.priorDiscussion,
   });
   if (unread.length > 0) {
     investigation.missingInformation = [
@@ -795,6 +812,174 @@ export async function askAboutVisit(ctx: AppContext, actor: Actor, visitId: stri
     ];
   }
   return { ok: true, persisted: false, classification, investigation, evidence, message: null };
+}
+
+export async function getVisitConversation(ctx: AppContext, actor: Actor, visitId: string) {
+  const loaded = await loadVisitForConversation(ctx, actor, visitId);
+  const thread = await ensureVisitConversation(ctx, actor, loaded.row);
+  return conversationView(ctx, loaded, thread);
+}
+
+export async function postVisitConversationMessage(ctx: AppContext, actor: Actor, visitId: string, raw: unknown) {
+  const input = parseInput(visitAskSchema, raw);
+  const loaded = await loadVisitForConversation(ctx, actor, visitId);
+  const thread = await ensureVisitConversation(ctx, actor, loaded.row);
+  const history = await ctx.db
+    .select()
+    .from(visitConversationMessage)
+    .where(eq(visitConversationMessage.conversationId, thread.id))
+    .orderBy(asc(visitConversationMessage.createdAt));
+  const asked = await askAboutVisit(ctx, actor, visitId, { request: input.request }, {
+    priorDiscussion: history.slice(-8).map((row) => ({
+      role: row.role === "assistant" ? "assistant" : "user",
+      content: row.content,
+    })),
+  });
+  const turn = composeConversationTurn({
+    request: input.request,
+    currentUnderstanding: thread.currentUnderstanding,
+    documents: loaded.documents,
+    classification: asked.classification,
+    investigation: asked.investigation,
+    evidence: asked.evidence,
+    message: asked.message,
+  });
+  const now = ctx.now();
+  await ctx.db.insert(visitConversationMessage).values([
+    {
+      id: randomUUID(),
+      conversationId: thread.id,
+      role: "user",
+      content: input.request,
+      payload: null,
+      createdAt: now,
+    },
+    {
+      id: randomUUID(),
+      conversationId: thread.id,
+      role: "assistant",
+      content: turn.reply,
+      payload: turn as unknown as Record<string, unknown>,
+      createdAt: new Date(now.getTime() + 1),
+    },
+  ]);
+  if (!thread.currentUnderstanding) {
+    await ctx.db
+      .update(visitConversation)
+      .set({ currentUnderstanding: turn.understanding, updatedAt: now, version: thread.version + 1 })
+      .where(eq(visitConversation.id, thread.id));
+    thread.currentUnderstanding = turn.understanding;
+    thread.version += 1;
+  }
+  await ctx.db.insert(auditEvent).values({
+    id: randomUUID(),
+    actorUserId: actor.id,
+    householdId: loaded.row.householdId,
+    eventName: "visit_conversation_turn",
+    entityType: "visit",
+    entityId: loaded.row.id,
+    createdAt: now,
+  });
+  return conversationView(ctx, loaded, thread);
+}
+
+export async function updateVisitConversationUnderstanding(ctx: AppContext, actor: Actor, visitId: string, raw: unknown) {
+  const input = parseInput(conversationUnderstandingSchema, raw);
+  const loaded = await loadVisitForConversation(ctx, actor, visitId);
+  const thread = await ensureVisitConversation(ctx, actor, loaded.row);
+  const now = ctx.now();
+  await ctx.db
+    .update(visitConversation)
+    .set({ currentUnderstanding: input.understanding, updatedAt: now, version: thread.version + 1 })
+    .where(eq(visitConversation.id, thread.id));
+  thread.currentUnderstanding = input.understanding;
+  thread.version += 1;
+  thread.updatedAt = now;
+  return conversationView(ctx, loaded, thread);
+}
+
+async function loadVisitForConversation(ctx: AppContext, actor: Actor, visitId: string) {
+  requireApproved(actor);
+  if (!isUuid(visitId)) throw new HttpError(404, "not_found", "That visit was not found.");
+  const [row] = await ctx.db.select().from(visit).where(eq(visit.id, visitId)).limit(1);
+  if (!row) throw new HttpError(404, "not_found", "That visit was not found.");
+  const decision = await decidePatientAccess(ctx.db, actor, row.patientId, "records.read", ctx.now());
+  if (!decision.allowed) throw new HttpError(decision.status, decision.code, decision.message);
+  const [person] = await ctx.db.select().from(patient).where(eq(patient.id, row.patientId)).limit(1);
+  const links = await ctx.db.select().from(visitDocument).where(eq(visitDocument.visitId, row.id));
+  const documents = [];
+  for (const link of links) {
+    const [file] = await ctx.db.select().from(uploadedDocument).where(eq(uploadedDocument.id, link.documentId)).limit(1);
+    if (file) documents.push(documentSummary(file));
+  }
+  return { row, person, documents };
+}
+
+async function ensureVisitConversation(
+  ctx: AppContext,
+  actor: Actor,
+  row: { id: string; householdId: string },
+) {
+  const [existing] = await ctx.db.select().from(visitConversation).where(eq(visitConversation.visitId, row.id)).limit(1);
+  if (existing) return existing;
+  const now = ctx.now();
+  const created = {
+    id: randomUUID(),
+    visitId: row.id,
+    householdId: row.householdId,
+    createdByUserId: actor.id,
+    currentUnderstanding: null as string | null,
+    version: 1,
+    createdAt: now,
+    updatedAt: now,
+  };
+  await ctx.db.insert(visitConversation).values(created);
+  return created;
+}
+
+async function conversationView(
+  ctx: AppContext,
+  loaded: Awaited<ReturnType<typeof loadVisitForConversation>>,
+  thread: { id: string; currentUnderstanding: string | null; version: number },
+) {
+  const messages = await ctx.db
+    .select()
+    .from(visitConversationMessage)
+    .where(eq(visitConversationMessage.conversationId, thread.id))
+    .orderBy(asc(visitConversationMessage.createdAt));
+  const lastTurn = [...messages].reverse().find((row) => row.role === "assistant")?.payload as ConversationTurn | null;
+  const visit = visitSummary(loaded.row, loaded.person);
+  const scopeVisit = visit.provider ? `${formatVisitDay(visit.visitDate)} · ${visit.provider}` : formatVisitDay(visit.visitDate);
+  return {
+    ok: true,
+    persisted: false,
+    conversation: {
+      id: thread.id,
+      visitId: loaded.row.id,
+      understanding: thread.currentUnderstanding,
+      scope: {
+        label: `Discussing: ${visit.patientName} · ${scopeVisit}`,
+        patientName: visit.patientName,
+        visitDate: visit.visitDate,
+        provider: visit.provider,
+      },
+      opener: visitConversationOpener({
+        visitDate: visit.visitDate,
+        provider: visit.provider,
+        documents: loaded.documents,
+        remainingCents: lastTurn?.remainingCents ?? null,
+      }),
+      starters: [...VISIT_ASK_STARTERS],
+      identity: "Ally reads the documents on this visit. It can be wrong. It does not send anything for you, and it does not change visit records unless you confirm a separate action.",
+      messages: messages.map((row) => ({
+        id: row.id,
+        role: row.role,
+        content: row.content,
+        turn: row.role === "assistant" ? (row.payload as ConversationTurn | null) : null,
+        createdAt: row.createdAt.toISOString(),
+      })),
+    },
+  };
 }
 
 function askRouteMessage(classification: IssueClassification) {

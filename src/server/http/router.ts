@@ -15,6 +15,7 @@ import {
   decideAccess,
   downloadDocument,
   getVisit,
+  getVisitConversation,
   listAccessRequests,
   listVisits,
   getDevOutbox,
@@ -38,7 +39,9 @@ import {
   saveFamily,
   saveProfile,
   sendInvitation,
+  postVisitConversationMessage,
   updatePreferences,
+  updateVisitConversationUnderstanding,
   type AppContext as Context,
 } from "../domain/service";
 import { loadActor, type Actor } from "../domain/access";
@@ -225,6 +228,20 @@ async function route(request: Request, ctx: AppContext, path: string, actor: Act
   const visitAsk = path.match(/^\/api\/(?:visits|cases)\/([^/]+)\/ask$/);
   if (visitAsk && request.method === "POST") {
     return json(200, await askAboutVisit(ctx, requireActor(actor), visitAsk[1], await readJson(request)));
+  }
+  const visitConversationUnderstanding = path.match(/^\/api\/(?:visits|cases)\/([^/]+)\/conversation\/understanding$/);
+  if (visitConversationUnderstanding && request.method === "POST") {
+    return json(
+      200,
+      await updateVisitConversationUnderstanding(ctx, requireActor(actor), visitConversationUnderstanding[1], await readJson(request)),
+    );
+  }
+  const visitConversation = path.match(/^\/api\/(?:visits|cases)\/([^/]+)\/conversation$/);
+  if (visitConversation && request.method === "GET") {
+    return json(200, await getVisitConversation(ctx, requireActor(actor), visitConversation[1]));
+  }
+  if (visitConversation && request.method === "POST") {
+    return json(200, await postVisitConversationMessage(ctx, requireActor(actor), visitConversation[1], await readJson(request)));
   }
   const visitDocuments = path.match(/^\/api\/(?:visits|cases)\/([^/]+)\/documents$/);
   if (visitDocuments && request.method === "POST") {

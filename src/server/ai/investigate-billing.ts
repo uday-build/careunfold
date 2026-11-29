@@ -46,6 +46,7 @@ export type InvestigateBillingRequest = {
   visit: { patientName: string; visitDate: string; provider: string | null };
   evidence: Array<{ filename: string; kind: string; sourceKind?: string; extracted: ExtractedClaimFields }>;
   planPassages: string[];
+  priorDiscussion?: Array<{ role: "user" | "assistant"; content: string }>;
 };
 
 export async function investigateBilling(input: InvestigateBillingRequest): Promise<BillingInvestigation> {
@@ -66,7 +67,9 @@ export async function investigateBilling(input: InvestigateBillingRequest): Prom
       {
         role: "system",
         content: [
-          "Compare extracted billing evidence with the typed plan passages.",
+          "You are Ally, the CareUnfold AI assistant. You explain visit records for the household to review. You do not give billing advice or act for the member.",
+          "Compare extracted billing evidence with the typed plan passages and any prior discussion of this visit.",
+          "Treat user statements, document facts, and assistant findings as different. A remembered payment is not a receipt. A finding is not a confirmed visit fact.",
           "Propose explanations for discrepancies and name missing information.",
           "Do not invent plan terms, payments, or document values.",
           "Do not say a bill is paid unless the evidence shows a payment that covers it.",
@@ -95,6 +98,7 @@ export async function investigateBilling(input: InvestigateBillingRequest): Prom
           extractedEvidence: input.evidence,
           precomputedTotalsCents: computedTotals,
           planPassages: input.planPassages,
+          priorDiscussion: input.priorDiscussion ?? [],
         }),
       },
     ],

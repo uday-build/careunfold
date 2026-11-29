@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { DocumentUploadForm } from "@/components/app-actions";
-import { VisitAskForm } from "@/components/visit-forms";
+import { VisitConversation } from "@/components/visit-conversation";
 import { Notice } from "@/components/shell";
 import { loadApp } from "../../../load";
 import { getContext } from "@/server/context";
@@ -17,8 +17,15 @@ import {
 
 export const dynamic = "force-dynamic";
 
-export default async function VisitPage({ params }: { params: Promise<{ visitId: string }> }) {
+export default async function VisitPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ visitId: string }>;
+  searchParams: Promise<{ upload?: string }>;
+}) {
   const { visitId } = await params;
+  const query = await searchParams;
   const { actor } = await loadApp();
   try {
     const view = await getVisit(getContext(), actor, visitId);
@@ -62,7 +69,7 @@ export default async function VisitPage({ params }: { params: Promise<{ visitId:
             </ul>
           )}
         </section>
-        <section className="card stack">
+        <section className="card stack" id="visit-documents">
           <h2>Documents</h2>
           <p className="muted">A visit can have more than one bill. Add later bills or adjusted bills from the provider here. Files stay private.</p>
           {view.documents.length === 0 ? (
@@ -88,13 +95,17 @@ export default async function VisitPage({ params }: { params: Promise<{ visitId:
               </div>
             ))
           )}
-          {view.canUpload ? <DocumentUploadForm visitId={view.visit.id} storageConfigured={view.storageConfigured} /> : (
+          {view.canUpload ? (
+            <DocumentUploadForm
+              visitId={view.visit.id}
+              storageConfigured={view.storageConfigured}
+              initialKind={query.upload}
+            />
+          ) : (
             <p className="muted">This account can view the visit but cannot add documents.</p>
           )}
         </section>
-        <section className="card stack">
-          <VisitAskForm visitId={view.visit.id} />
-        </section>
+        <VisitConversation visitId={view.visit.id} />
       </section>
     );
   } catch (error) {

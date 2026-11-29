@@ -309,6 +309,14 @@ export const visitAskSchema = z.object({
     .max(500, "Use 500 characters or fewer."),
 });
 
+export const conversationUnderstandingSchema = z.object({
+  understanding: z
+    .string()
+    .trim()
+    .min(1, "Enter what you want to check.")
+    .max(500, "Use 500 characters or fewer."),
+});
+
 export function parseInput<T>(schema: z.ZodType<T>, value: unknown): T {
   const result = schema.safeParse(value);
   if (!result.success) {

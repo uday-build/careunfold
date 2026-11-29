@@ -196,12 +196,20 @@ export function PrivacyCard({ privacyRequests }: { privacyRequests: Array<{ id: 
   );
 }
 
-export function DocumentUploadForm({ visitId, storageConfigured }: { visitId: string; storageConfigured: boolean }) {
+export function DocumentUploadForm({
+  visitId,
+  storageConfigured,
+  initialKind = "bill",
+}: {
+  visitId: string;
+  storageConfigured: boolean;
+  initialKind?: string;
+}) {
   const router = useRouter();
   const [message, setMessage] = useState("");
   const [pending, setPending] = useState(false);
   const [fileCount, setFileCount] = useState(0);
-  const [kind, setKind] = useState("bill");
+  const [kind, setKind] = useState(DOCUMENT_KINDS.some((item) => item.value === initialKind) ? initialKind : "bill");
   const [detailsKey, setDetailsKey] = useState(0);
   if (!storageConfigured) {
     return <p className="muted">Visit details are saved. Document storage is not configured yet.</p>;
