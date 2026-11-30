@@ -2,6 +2,7 @@ import { z } from "zod";
 import { HttpError } from "../http/errors";
 import {
   extractionConfigured,
+  extractionUnconfiguredMessage,
   fileContentPart,
   openRouterChat,
   openRouterConfigured,
@@ -66,11 +67,7 @@ export async function extractCoverageFields(input: CoverageExtractRequest): Prom
 
 export async function extractCoverageWithGateway(input: CoverageExtractRequest): Promise<ExtractedCoverageFields> {
   if (!extractionConfigured()) {
-    throw new HttpError(
-      503,
-      "extract_unconfigured",
-      "Document extraction is not configured yet. You can still enter coverage by hand.",
-    );
+    throw new HttpError(503, "extract_unconfigured", extractionUnconfiguredMessage("coverage"));
   }
   const { generateText, Output } = await import("ai");
   try {

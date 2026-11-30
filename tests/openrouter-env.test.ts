@@ -1,16 +1,18 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { extractionConfigured, openRouterConfigured } from "@/server/ai/openrouter";
+import { extractionConfigured, extractionUnconfiguredMessage, openRouterConfigured } from "@/server/ai/openrouter";
 
 const original = {
   OPENROUTER_API_KEY: process.env.OPENROUTER_API_KEY,
   AI_GATEWAY_API_KEY: process.env.AI_GATEWAY_API_KEY,
   VERCEL_OIDC_TOKEN: process.env.VERCEL_OIDC_TOKEN,
+  VERCEL_ENV: process.env.VERCEL_ENV,
 };
 
 afterEach(() => {
   restore("OPENROUTER_API_KEY", original.OPENROUTER_API_KEY);
   restore("AI_GATEWAY_API_KEY", original.AI_GATEWAY_API_KEY);
   restore("VERCEL_OIDC_TOKEN", original.VERCEL_OIDC_TOKEN);
+  restore("VERCEL_ENV", original.VERCEL_ENV);
 });
 
 describe("OpenRouter env lookup", () => {
@@ -34,6 +36,11 @@ describe("OpenRouter env lookup", () => {
     process.env.VERCEL_OIDC_TOKEN = "test-oidc-token";
     expect(openRouterConfigured()).toBe(false);
     expect(extractionConfigured()).toBe(true);
+  });
+
+  it("tells Preview deployments to add a Preview OpenRouter key", () => {
+    process.env.VERCEL_ENV = "preview";
+    expect(extractionUnconfiguredMessage("coverage")).toContain("Preview");
   });
 });
 

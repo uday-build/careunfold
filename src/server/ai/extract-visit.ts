@@ -3,6 +3,7 @@ import { HttpError } from "../http/errors";
 import { allergyRowSchema, medicationRowSchema } from "../domain/validation";
 import {
   extractionConfigured,
+  extractionUnconfiguredMessage,
   fileContentPart,
   openRouterChat,
   openRouterConfigured,
@@ -42,11 +43,7 @@ export async function extractVisitFields(input: VisitExtractRequest): Promise<Ex
 
 export async function extractVisitWithGateway(input: VisitExtractRequest): Promise<ExtractedVisitFields> {
   if (!extractionConfigured()) {
-    throw new HttpError(
-      503,
-      "extract_unconfigured",
-      "Document extraction is not configured yet. You can still enter the visit by hand.",
-    );
+    throw new HttpError(503, "extract_unconfigured", extractionUnconfiguredMessage("visit"));
   }
   const { generateText, Output } = await import("ai");
   try {

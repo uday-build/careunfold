@@ -1,3 +1,4 @@
+import nodeProcess from "node:process";
 import { HttpError } from "../http/errors";
 
 const OPENROUTER_URL = "https://openrouter.ai/api/v1";
@@ -41,22 +42,18 @@ function gatewayKey(source?: NodeJS.ProcessEnv) {
   return envValue(source, "AI_GATEWAY_API_KEY") || envValue(source, "VERCEL_OIDC_TOKEN");
 }
 
-// Static process.env.NAME mentions keep the secrets in the Vercel function bundle.
-// process.env[name] is the runtime read: Next can inline the static form as empty at
-// build, which is why hosted extraction still failed after the previous lookup change.
-const BUILD_ENV = {
-  OPENROUTER_API_KEY: process.env.OPENROUTER_API_KEY,
-  OPENROUTER_CLASSIFY_MODEL: process.env.OPENROUTER_CLASSIFY_MODEL,
-  OPENROUTER_EXTRACT_MODEL: process.env.OPENROUTER_EXTRACT_MODEL,
-  OPENROUTER_INVESTIGATE_MODEL: process.env.OPENROUTER_INVESTIGATE_MODEL,
-  AI_GATEWAY_API_KEY: process.env.AI_GATEWAY_API_KEY,
-} as const;
-
 function envValue(source: NodeJS.ProcessEnv | undefined, name: EnvName) {
   if (source) return source[name]?.trim() ?? "";
-  const fromBuild = name === "VERCEL_OIDC_TOKEN" ? undefined : BUILD_ENV[name];
-  const fromRuntime = process.env[name];
-  return (fromBuild || fromRuntime || "").trim();
+  // Read from node:process so Next cannot replace the lookup with an empty build-time value.
+  return nodeProcess.env[name]?.trim() ?? "";
+}
+
+export function extractionUnconfiguredMessage(kind: "coverage" | "visit") {
+  const byHand = kind === "coverage" ? "coverage" : "the visit";
+  if (nodeProcess.env.VERCEL_ENV === "preview") {
+    return `Document extraction is not configured on this Preview site. Add OPENROUTER_API_KEY for Preview in Vercel, then Redeploy. Production-only secrets are not copied. You can still enter ${byHand} by hand.`;
+  }
+  return `Document extraction is not configured yet. You can still enter ${byHand} by hand.`;
 }
 
 type EnvName =
