@@ -450,6 +450,33 @@ fieldset.card > legend {
   margin: 0;
 }
 
+.ally-reply-plain {
+  white-space: pre-wrap;
+}
+
+.ally-reply-sections {
+  display: grid;
+  gap: 14px;
+}
+
+.ally-reply-section h3 {
+  margin: 0 0 4px;
+  color: var(--color-secondary);
+  font-family: var(--font-display);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.ally-reply-section p {
+  margin: 0;
+  line-height: 1.45;
+}
+
+.ally-reply-section p + p {
+  margin-top: 4px;
+}
+
 .conversation-review {
   margin-top: 10px;
   padding-top: 8px;
