@@ -53,7 +53,8 @@ export async function investigateBilling(input: InvestigateBillingRequest): Prom
   const computedTotals = reconcileClaimTotals(input.evidence);
   const { text } = await openRouterChat({
     model: openRouterModels().investigate,
-    provider: { ...openRouterPrivacy, only: ["anthropic"] },
+    // Do not pin only:anthropic — OpenRouter BYOK Anthropic keys can 401 and block local/CI investigate.
+    provider: openRouterPrivacy,
     reasoning: { effort: "high" },
     response_format: {
       type: "json_schema",

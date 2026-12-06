@@ -273,9 +273,24 @@ export const DOCUMENT_KINDS = [
   { value: "other", label: "Other" },
 ] as const;
 
+export const PENDING_DOCUMENT_KIND = "unclassified" as const;
+
 export type DocumentKind = (typeof DOCUMENT_KINDS)[number]["value"];
+export type StoredDocumentKind = DocumentKind | typeof PENDING_DOCUMENT_KIND;
 
 export const documentKindSchema = z.enum(DOCUMENT_KINDS.map((item) => item.value) as [DocumentKind, ...DocumentKind[]]);
+export const storedDocumentKindSchema = z.enum([
+  "bill",
+  "adjusted_bill",
+  "eob",
+  "receipt",
+  "other",
+  PENDING_DOCUMENT_KIND,
+]);
+
+export const DOCUMENT_STATUSES = ["classifying", "stored", "classify_failed"] as const;
+export type DocumentStatus = (typeof DOCUMENT_STATUSES)[number];
+export const documentStatusSchema = z.enum(DOCUMENT_STATUSES);
 
 export const documentDetailsSchema = z.object({
   dueOn: z

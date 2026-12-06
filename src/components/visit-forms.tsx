@@ -124,7 +124,7 @@ export function VisitForm({
         }
         if (pendingFiles.length > 0 && storageConfigured) {
           const form = new FormData();
-          form.set("kind", documentKind || "bill");
+          // Omit kind so CareUnfold classifies mixed uploads in the background.
           for (const file of pendingFiles) form.append("file", file);
           if (pendingDetails.dueOn) form.set("dueOn", pendingDetails.dueOn);
           if (pendingDetails.statedProvider) form.set("statedProvider", pendingDetails.statedProvider);
