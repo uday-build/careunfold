@@ -69,7 +69,9 @@ import {
   conversationUnderstandingSchema,
   coverageSaveSchema,
   documentDetailsSchema,
-  documentKindSchema,
+  documentStatusSchema,
+  PENDING_DOCUMENT_KIND,
+  storedDocumentKindSchema,
   familyInputSchema,
   isRealDate,
   isRealTime,
@@ -97,6 +99,11 @@ export type AppContext = {
   extractVisit?: (input: VisitExtractRequest) => Promise<ExtractedVisitFields>;
   extractCoverage?: (input: CoverageExtractRequest) => Promise<ExtractedCoverageFields>;
   classifyIssue?: (input: ClassifyIssueRequest) => Promise<IssueClassification>;
+  classifyDocument?: (input: {
+    filename: string;
+    mimeType: string;
+    bytes: Uint8Array;
+  }) => Promise<{ kind: string; confidence: number; rationale: string }>;
   extractClaim?: (input: ClaimExtractRequest) => Promise<ExtractedClaimFields>;
   investigateBilling?: (input: InvestigateBillingRequest) => Promise<BillingInvestigation>;
 };
@@ -1056,10 +1063,11 @@ export async function attachDocuments(
   actor: Actor,
   visitId: string,
   input: {
-    kind: unknown;
+    kind?: unknown;
     files: Array<{ filename: string; mimeType: string; bytes: Uint8Array }>;
     details?: unknown;
     companionFiles?: Array<{ kind: unknown; filename: string; mimeType: string; bytes: Uint8Array }>;
+    autoClassify?: boolean;
   },
 ) {
   const companionFiles = input.companionFiles ?? [];
@@ -1070,16 +1078,31 @@ export async function attachDocuments(
     throw new HttpError(422, "too_many_files", `Upload ${MAX_VISIT_FILES_PER_UPLOAD} files or fewer at a time.`);
   }
   const details = parseDocumentDetails(input.details);
+  const kindRaw = typeof input.kind === "string" ? input.kind.trim() : "";
+  const autoClassify = input.autoClassify === true || !kindRaw;
   const documents = [];
+  const pendingIds: string[] = [];
   for (const file of input.files) {
-    const attached = await attachDocument(ctx, actor, visitId, { kind: input.kind, details, ...file });
+    const attached = await attachDocument(ctx, actor, visitId, {
+      kind: autoClassify ? PENDING_DOCUMENT_KIND : kindRaw,
+      status: autoClassify ? "classifying" : "stored",
+      details,
+      ...file,
+    });
     documents.push(attached.document);
+    if (autoClassify && !attached.duplicate) pendingIds.push(attached.document.id);
   }
   for (const file of companionFiles) {
-    const attached = await attachDocument(ctx, actor, visitId, { details, ...file });
+    const attached = await attachDocument(ctx, actor, visitId, { details, status: "stored", ...file });
     documents.push(attached.document);
   }
-  return { ok: true, document: documents[0], documents };
+  return {
+    ok: true,
+    document: documents[0],
+    documents,
+    processing: pendingIds.length > 0,
+    pendingDocumentIds: pendingIds,
+  };
 }
 
 export async function attachDocument(
@@ -1088,6 +1111,7 @@ export async function attachDocument(
   visitId: string,
   input: {
     kind: unknown;
+    status?: unknown;
     filename: string;
     mimeType: string;
     bytes: Uint8Array;
@@ -1096,7 +1120,8 @@ export async function attachDocument(
 ) {
   requireApproved(actor);
   if (!isUuid(visitId)) throw new HttpError(404, "not_found", "That visit was not found.");
-  const kind = parseInput(documentKindSchema, input.kind);
+  const kind = parseInput(storedDocumentKindSchema, input.kind);
+  const status = parseInput(documentStatusSchema, input.status ?? "stored");
   const details = input.details ?? parseDocumentDetails(undefined);
   const [row] = await ctx.db.select().from(visit).where(eq(visit.id, visitId)).limit(1);
   if (!row) throw new HttpError(404, "not_found", "That visit was not found.");
@@ -1121,6 +1146,7 @@ export async function attachDocument(
     .select({
       id: uploadedDocument.id,
       kind: uploadedDocument.kind,
+      status: uploadedDocument.status,
       originalFilename: uploadedDocument.originalFilename,
       mimeType: uploadedDocument.mimeType,
       byteSize: uploadedDocument.byteSize,
@@ -1150,7 +1176,7 @@ export async function attachDocument(
     storageBucket: VISIT_DOCUMENT_BUCKET,
     storagePath,
     checksumSha256,
-    status: "stored",
+    status,
     dueOn: details.dueOn,
     statedProvider: details.statedProvider,
     memberNote: details.memberNote,
@@ -2657,6 +2683,7 @@ function parseDocumentDetails(raw: unknown) {
 function documentSummary(file: {
   id: string;
   kind: string;
+  status?: string | null;
   originalFilename: string;
   mimeType: string;
   byteSize: number;
@@ -2668,6 +2695,7 @@ function documentSummary(file: {
   return {
     id: file.id,
     kind: file.kind,
+    status: file.status ?? "stored",
     filename: file.originalFilename,
     mimeType: file.mimeType,
     byteSize: file.byteSize,

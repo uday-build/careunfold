@@ -2,6 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { DocumentUploadForm } from "@/components/app-actions";
 import { VisitConversation } from "@/components/visit-conversation";
+import { VisitDocumentsRefresh } from "@/components/visit-documents-refresh";
 import { Notice } from "@/components/shell";
 import { loadApp } from "../../../load";
 import { getContext } from "@/server/context";
@@ -12,6 +13,7 @@ import {
   DOCUMENT_KINDS,
   ENCOUNTER_MODALITIES,
   MEDICATION_KINDS,
+  PENDING_DOCUMENT_KIND,
   PROVIDER_ROLES,
 } from "@/server/domain/validation";
 
@@ -71,9 +73,15 @@ export default async function VisitPage({
         </section>
         <section className="card stack" id="visit-documents">
           <h2>Documents</h2>
-          <p className="muted">A visit can have more than one bill. Add later bills or adjusted bills from the provider here. Files stay private.</p>
+          <p className="muted">
+            Upload every file for this visit together. CareUnfold sorts bills, EOBs, receipts, and other papers in the background. Files stay private.
+          </p>
+          <VisitDocumentsRefresh active={view.documents.some((file) => file.status === "classifying")} />
+          {view.documents.some((file) => file.status === "classifying") ? (
+            <Notice tone="info" title="Sorting documents">CareUnfold is classifying your uploads. This page refreshes when they are ready, and you will get a message.</Notice>
+          ) : null}
           {view.documents.length === 0 ? (
-            <Notice tone="info" title="No documents yet">Upload bills, adjusted bills, an explanation of benefits, or a receipt for this visit.</Notice>
+            <Notice tone="info" title="No documents yet">Upload bills, adjusted bills, an explanation of benefits, a receipt, or a visit summary.</Notice>
           ) : (
             groupedDocuments(view.documents).map((group) => (
               <div className="stack" key={group.value}>
@@ -134,20 +142,34 @@ function groupedDocuments(
   documents: Array<{
     id: string;
     kind: string;
+    status?: string;
     filename: string;
     dueOn?: string | null;
     statedProvider?: string | null;
     memberNote?: string | null;
   }>,
 ) {
-  return DOCUMENT_KINDS.map((kind) => ({
-    ...kind,
-    files: documents.filter((file) => file.kind === kind.value),
-  })).filter((group) => group.files.length > 0);
+  const groups = [
+    { value: PENDING_DOCUMENT_KIND, label: "Being classified" },
+    ...DOCUMENT_KINDS,
+  ];
+  return groups
+    .map((kind) => ({
+      ...kind,
+      files: documents.filter((file) => file.kind === kind.value),
+    }))
+    .filter((group) => group.files.length > 0);
 }
 
-function documentMeta(file: { dueOn?: string | null; statedProvider?: string | null; memberNote?: string | null }) {
+function documentMeta(file: {
+  status?: string;
+  dueOn?: string | null;
+  statedProvider?: string | null;
+  memberNote?: string | null;
+}) {
   return [
+    file.status === "classifying" ? "Sorting…" : null,
+    file.status === "classify_failed" ? "Could not auto-classify" : null,
     file.dueOn ? `Due ${file.dueOn}` : null,
     file.statedProvider,
     file.memberNote,
