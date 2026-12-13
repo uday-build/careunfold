@@ -1,4 +1,9 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import {
+  enforceProcessingPolicy,
+  type ClassifiedDocumentType,
+  type DocumentClassification,
+} from "@/server/ai/classify-document";
 import type { AppContext } from "@/server/domain/service";
 import { processVisitDocumentBatch } from "@/server/domain/document-processing";
 import { dispatch } from "@/server/http/router";
@@ -94,15 +99,11 @@ describe("visit document auto-classify", () => {
       true,
     );
 
-    const kindsByName = new Map([
+    const typesByName = new Map<string, ClassifiedDocumentType>([
       ["harbor-bill.pdf", "bill"],
       ["harbor-eob.pdf", "eob"],
     ]);
-    ctx.classifyDocument = async (input) => ({
-      kind: kindsByName.get(input.filename) ?? "other",
-      confidence: 0.9,
-      rationale: "Fixture classification.",
-    });
+    ctx.classifyDocument = async (input) => classification({ document_type: typesByName.get(input.filename) ?? "other" });
     ctx.extractClaim = async () => ({
       patientName: "Avery Quinn",
       providerName: "Harbor Clinic",
@@ -127,4 +128,115 @@ describe("visit document auto-classify", () => {
     ).toEqual(["bill:harbor-bill.pdf:stored", "eob:harbor-eob.pdf:stored"]);
     expect(readMemoryMailbox().some((message) => message.purpose === "documents_ready")).toBe(true);
   });
+
+  it("routes revised, unsupported, and uncertain documents without parsing them as claims", async () => {
+    const account = await completeSelf("docs-routing@example.com");
+    const created = await api(ctx, "/api/visits", {
+      method: "POST",
+      cookie: account.cookie,
+      idempotencyKey: "visit-docs-routing",
+      body: { patientId: account.patientId, visitDate: "2026-10-03", provider: "Harbor Clinic" },
+    });
+    const form = new FormData();
+    for (const [index, name] of ["corrected.pdf", "denial-letter.pdf", "blurry.pdf"].entries()) {
+      form.append("file", new File([new Uint8Array([37, 80, 68, 70, 45, 60 + index])], name, { type: "application/pdf" }));
+    }
+    const uploaded = await dispatch(
+      new Request(`${origin}/api/visits/${created.data.visit.id}/documents`, {
+        method: "POST",
+        headers: { origin, cookie: account.cookie },
+        body: form,
+      }),
+      ctx,
+    );
+    const body = await uploaded.json();
+
+    const byName: Record<string, Partial<DocumentClassification>> = {
+      "corrected.pdf": { document_type: "bill", revision_state: "revised" },
+      "denial-letter.pdf": { document_type: "correspondence", revision_state: "not_applicable" },
+      // Model claims "supported", but its own confidence is below the 0.80 bar.
+      "blurry.pdf": { document_type: "eob", confidence: 0.62 },
+    };
+    ctx.classifyDocument = async (input) => classification(byName[input.filename]);
+    const extracted: string[] = [];
+    ctx.extractClaim = async (input) => {
+      extracted.push(input.filename);
+      return {
+        patientName: null,
+        providerName: null,
+        visitDate: null,
+        claimNumber: null,
+        accountNumber: null,
+        documentKind: "bill",
+        serviceLines: [],
+        totals: { billedAmountUsd: null, planPaidUsd: null, memberResponsibilityUsd: null, statementBalanceUsd: null },
+      };
+    };
+
+    const me = await api(ctx, "/api/me", { cookie: account.cookie });
+    await processVisitDocumentBatch(ctx, {
+      visitId: created.data.visit.id,
+      documentIds: body.pendingDocumentIds,
+      actorUserId: me.data.user.id as string,
+    });
+
+    const opened = await api(ctx, `/api/visits/${created.data.visit.id}`, { cookie: account.cookie });
+    const states = Object.fromEntries(
+      opened.data.documents.map((file: { kind: string; filename: string; status: string }) => [file.filename, `${file.kind}:${file.status}`]),
+    );
+    expect(states).toEqual({
+      "corrected.pdf": "adjusted_bill:stored",
+      "denial-letter.pdf": "other:stored",
+      "blurry.pdf": "eob:needs_review",
+    });
+    expect(extracted).toEqual(["corrected.pdf"]);
+  });
 });
+
+describe("enforceProcessingPolicy", () => {
+  it("never lets the model mark an unreadable, mixed, or low-confidence document as supported", () => {
+    const cases: Array<Partial<DocumentClassification>> = [
+      { confidence: 0.79 },
+      { classification_status: "mixed" },
+      { classification_status: "ambiguous" },
+      { document_quality: { readability: "partially_readable", completeness: "complete" } },
+      { document_quality: { readability: "readable", completeness: "incomplete" } },
+      { document_type: "unknown" },
+    ];
+    for (const overrides of cases) {
+      const result = enforceProcessingPolicy(classification(overrides));
+      expect(result.processing_status).toBe("requires_review");
+      expect(result.reason_codes).not.toContain("supported_document");
+    }
+  });
+
+  it("marks reliably classified non-billing documents unsupported, not failed", () => {
+    const result = enforceProcessingPolicy(classification({ document_type: "coverage_document", processing_status: "supported" }));
+    expect(result.processing_status).toBe("unsupported");
+    expect(result.reason_codes).toEqual(["unsupported_document_type"]);
+  });
+
+  it("keeps a clean bill, EOB, or receipt supported", () => {
+    for (const document_type of ["bill", "eob", "receipt"] as const) {
+      const result = enforceProcessingPolicy(classification({ document_type }));
+      expect(result.processing_status).toBe("supported");
+      expect(result.reason_codes).toEqual(["supported_document"]);
+    }
+  });
+});
+
+function classification(overrides: Partial<DocumentClassification> = {}): DocumentClassification {
+  return {
+    document_type: "bill",
+    revision_state: "unknown",
+    classification_status: "classified",
+    document_quality: { readability: "readable", completeness: "complete" },
+    confidence: 0.92,
+    alternative_types: [],
+    evidence: ["Fixture evidence."],
+    processing_status: "supported",
+    reason_codes: [],
+    rationale: "Fixture classification.",
+    ...overrides,
+  };
+}

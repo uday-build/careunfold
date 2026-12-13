@@ -36,6 +36,7 @@ import {
   VISIT_DOCUMENT_BUCKET,
   type FileStore,
 } from "../storage/files";
+import type { ClassifyDocumentRequest, DocumentClassification } from "../ai/classify-document";
 import { classifyBillingIssue, type ClassifyIssueRequest, type IssueClassification } from "../ai/classify-issue";
 import { extractClaimEvidence, type ClaimExtractRequest, type ExtractedClaimFields } from "../ai/extract-claim";
 import { extractCoverageFields, type CoverageExtractRequest, type ExtractedCoverageFields } from "../ai/extract-coverage";
@@ -99,11 +100,7 @@ export type AppContext = {
   extractVisit?: (input: VisitExtractRequest) => Promise<ExtractedVisitFields>;
   extractCoverage?: (input: CoverageExtractRequest) => Promise<ExtractedCoverageFields>;
   classifyIssue?: (input: ClassifyIssueRequest) => Promise<IssueClassification>;
-  classifyDocument?: (input: {
-    filename: string;
-    mimeType: string;
-    bytes: Uint8Array;
-  }) => Promise<{ kind: string; confidence: number; rationale: string }>;
+  classifyDocument?: (input: ClassifyDocumentRequest) => Promise<DocumentClassification>;
   extractClaim?: (input: ClaimExtractRequest) => Promise<ExtractedClaimFields>;
   investigateBilling?: (input: InvestigateBillingRequest) => Promise<BillingInvestigation>;
 };

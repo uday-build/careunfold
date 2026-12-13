@@ -288,7 +288,7 @@ export const storedDocumentKindSchema = z.enum([
   PENDING_DOCUMENT_KIND,
 ]);
 
-export const DOCUMENT_STATUSES = ["classifying", "stored", "classify_failed"] as const;
+export const DOCUMENT_STATUSES = ["classifying", "stored", "needs_review", "classify_failed"] as const;
 export type DocumentStatus = (typeof DOCUMENT_STATUSES)[number];
 export const documentStatusSchema = z.enum(DOCUMENT_STATUSES);
 

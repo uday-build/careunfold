@@ -169,6 +169,7 @@ function documentMeta(file: {
 }) {
   return [
     file.status === "classifying" ? "Sorting…" : null,
+    file.status === "needs_review" ? "Needs a closer look" : null,
     file.status === "classify_failed" ? "Could not auto-classify" : null,
     file.dueOn ? `Due ${file.dueOn}` : null,
     file.statedProvider,

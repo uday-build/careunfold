@@ -1,10 +1,22 @@
 import { and, eq } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
-import { classifyVisitDocument } from "../ai/classify-document";
+import {
+  classifyVisitDocument,
+  enforceProcessingPolicy,
+  storedKindFor,
+  type DocumentClassification,
+} from "../ai/classify-document";
 import { extractClaimEvidence } from "../ai/extract-claim";
 import { uploadedDocument, user, visit, visitConversation, visitConversationMessage } from "../db/schema";
 import { DOCUMENT_KINDS, PENDING_DOCUMENT_KIND } from "./validation";
 import type { AppContext } from "./service";
+
+type ProcessedDocument = {
+  filename: string;
+  kind: string;
+  ok: boolean;
+  processingStatus?: DocumentClassification["processing_status"];
+};
 
 export async function processVisitDocumentBatch(
   ctx: AppContext,
@@ -15,7 +27,7 @@ export async function processVisitDocumentBatch(
   },
 ) {
   if (input.documentIds.length === 0) return;
-  const results: Array<{ filename: string; kind: string; ok: boolean }> = [];
+  const results: ProcessedDocument[] = [];
   for (const documentId of input.documentIds) {
     results.push(await processOneDocument(ctx, input.visitId, documentId));
   }
@@ -26,7 +38,7 @@ export async function processVisitDocumentBatch(
   });
 }
 
-async function processOneDocument(ctx: AppContext, visitId: string, documentId: string) {
+async function processOneDocument(ctx: AppContext, visitId: string, documentId: string): Promise<ProcessedDocument> {
   const [row] = await ctx.db.select().from(uploadedDocument).where(eq(uploadedDocument.id, documentId)).limit(1);
   if (!row || row.status !== "classifying") {
     return { filename: row?.originalFilename ?? documentId, kind: row?.kind ?? PENDING_DOCUMENT_KIND, ok: false };
@@ -37,19 +49,22 @@ async function processOneDocument(ctx: AppContext, visitId: string, documentId: 
     return { filename: row.originalFilename, kind: row.kind, ok: false };
   }
   try {
-    const classified = await (ctx.classifyDocument ?? classifyVisitDocument)({
-      filename: row.originalFilename,
-      mimeType: row.mimeType,
-      bytes: stored.bytes,
-    });
-    // Best-effort parse for claim-like docs so Ally later has cleaner evidence; failures stay classified.
-    if (classified.kind === "bill" || classified.kind === "adjusted_bill" || classified.kind === "eob" || classified.kind === "receipt") {
+    const classified = enforceProcessingPolicy(
+      await (ctx.classifyDocument ?? classifyVisitDocument)({
+        filename: row.originalFilename,
+        mimeType: row.mimeType,
+        bytes: stored.bytes,
+      }),
+    );
+    const kind = storedKindFor(classified);
+    // Best-effort parse for supported docs so Ally later has cleaner evidence; failures stay classified.
+    if (classified.processing_status === "supported") {
       try {
         await (ctx.extractClaim ?? extractClaimEvidence)({
           filename: row.originalFilename,
           mimeType: row.mimeType,
           bytes: stored.bytes,
-          kind: classified.kind,
+          kind,
         });
       } catch {
         // Classification still stands if extraction fails.
@@ -58,12 +73,12 @@ async function processOneDocument(ctx: AppContext, visitId: string, documentId: 
     await ctx.db
       .update(uploadedDocument)
       .set({
-        kind: classified.kind,
-        status: "stored",
+        kind,
+        status: classified.processing_status === "requires_review" ? "needs_review" : "stored",
         updatedAt: ctx.now(),
       })
       .where(and(eq(uploadedDocument.id, documentId), eq(uploadedDocument.status, "classifying")));
-    return { filename: row.originalFilename, kind: classified.kind, ok: true };
+    return { filename: row.originalFilename, kind, ok: true, processingStatus: classified.processing_status };
   } catch {
     await markFailed(ctx, documentId, "CareUnfold could not classify this file yet. You can still open Ally and ask about the visit.");
     return { filename: row.originalFilename, kind: row.kind, ok: false };
@@ -88,18 +103,20 @@ async function notifyDocumentsReady(
   input: {
     visitId: string;
     actorUserId: string;
-    results: Array<{ filename: string; kind: string; ok: boolean }>;
+    results: ProcessedDocument[];
   },
 ) {
   const [visitRow] = await ctx.db.select().from(visit).where(eq(visit.id, input.visitId)).limit(1);
   const [account] = await ctx.db.select().from(user).where(eq(user.id, input.actorUserId)).limit(1);
   if (!visitRow || !account) return;
 
-  const okCount = input.results.filter((row) => row.ok).length;
+  const okCount = input.results.filter((row) => row.ok && row.processingStatus !== "requires_review").length;
   const failedCount = input.results.length - okCount;
   const lines = input.results.map((row) => {
-    const label = kindLabel(row.kind);
-    return row.ok ? `• ${row.filename} → ${label}` : `• ${row.filename} → still needs a manual type`;
+    if (!row.ok) return `• ${row.filename} → still needs a manual type`;
+    if (row.processingStatus === "requires_review") return `• ${row.filename} → needs a closer look`;
+    if (row.processingStatus === "unsupported") return `• ${row.filename} → ${kindLabel(row.kind)} (kept, not used to check amounts)`;
+    return `• ${row.filename} → ${kindLabel(row.kind)}`;
   });
   const summary =
     failedCount === 0
