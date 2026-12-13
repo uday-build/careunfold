@@ -40,7 +40,12 @@ import type { ClassifyDocumentRequest, DocumentClassification } from "../ai/clas
 import { classifyBillingIssue, type ClassifyIssueRequest, type IssueClassification } from "../ai/classify-issue";
 import { extractClaimEvidence, type ClaimExtractRequest, type ExtractedClaimFields } from "../ai/extract-claim";
 import { extractCoverageFields, type CoverageExtractRequest, type ExtractedCoverageFields } from "../ai/extract-coverage";
-import { extractVisitFields, type ExtractedVisitFields, type VisitExtractRequest } from "../ai/extract-visit";
+import {
+  extractVisitFields,
+  visitExtractionWarnings,
+  type ExtractedVisitFields,
+  type VisitExtractRequest,
+} from "../ai/extract-visit";
 import { investigateBilling, type BillingInvestigation, type InvestigateBillingRequest } from "../ai/investigate-billing";
 import {
   VISIT_ASK_STARTERS,
@@ -2553,6 +2558,7 @@ function visitDraftFromExtraction(
   if (extracted.startTime && !startTime) warnings.push("A start time was read but it was not a valid time.");
   if (!startTime) warnings.push("No start time was read. Enter the time before saving.");
   const chiefComplaint = extracted.chiefComplaint ?? extracted.reason ?? "";
+  warnings.push(...visitExtractionWarnings(extracted));
   return {
     patientId: matched.patientId,
     visitDate,
@@ -2563,8 +2569,8 @@ function visitDraftFromExtraction(
     location: extracted.location ?? "",
     reason: extracted.reason ?? "",
     chiefComplaint,
-    allergies: extracted.allergies ?? [],
-    medications: extracted.medications ?? [],
+    allergies: (extracted.allergies ?? []).map((row) => ({ substance: row.substance, severity: row.severity })),
+    medications: (extracted.medications ?? []).map((row) => ({ name: row.name, dosage: row.dosage, kind: row.kind })),
     warnings,
   };
 }
