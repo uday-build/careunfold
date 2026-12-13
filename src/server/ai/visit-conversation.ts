@@ -37,8 +37,17 @@ export type ConversationAssessment = {
   unknowns: string[];
 };
 
+export type ConversationSectionId = "intent" | "documents" | "mismatch" | "next";
+
+export type ConversationSection = {
+  id: ConversationSectionId;
+  title: string;
+  body: string;
+};
+
 export type ConversationTurn = {
   reply: string;
+  sections: ConversationSection[];
   understanding: string;
   evidence: ConversationEvidence[];
   assessment: ConversationAssessment;
@@ -68,18 +77,21 @@ export function visitConversationOpener(input: {
   provider: string | null;
   documents: ConversationDocument[];
   remainingCents?: number | null;
+  patientName?: string | null;
 }) {
   const when = formatVisitDay(input.visitDate);
   const kinds = documentKindList(input.documents);
   const remaining =
     input.remainingCents !== null && input.remainingCents !== undefined ? formatUsdCents(input.remainingCents) : null;
+  const name = firstName(input.patientName);
+  const hello = name ? `${name}, ` : "";
   if (input.documents.length === 0) {
-    return `This visit is ${when}${input.provider ? ` · ${input.provider}` : ""}. I don’t have a bill or EOB on file yet, so I can talk through what you remember, but I cannot verify amounts. What would you like to check?`;
+    return `${hello}this visit is ${when}${input.provider ? ` · ${input.provider}` : ""}. I don’t have a bill or EOB on file yet, so I can talk through what you remember, but I cannot verify amounts. What would you like to check?`;
   }
   if (remaining) {
-    return `I found ${kinds} for ${when} showing ${remaining} remaining. What would you like to check?`;
+    return `${hello}I found ${kinds} for ${when} showing ${remaining} remaining. What would you like to check?`;
   }
-  return `I found ${kinds} for ${when}${input.provider ? ` at ${input.provider}` : ""}. What would you like to check?`;
+  return `${hello}I found ${kinds} for ${when}${input.provider ? ` at ${input.provider}` : ""}. What would you like to check?`;
 }
 
 export function composeConversationTurn(input: {
@@ -90,13 +102,20 @@ export function composeConversationTurn(input: {
   investigation: BillingInvestigation | null;
   evidence: Array<{ filename: string; kind: string; extracted: ExtractedClaimFields }>;
   message: string | null;
+  patientName?: string | null;
 }): ConversationTurn {
   const understanding = input.currentUnderstanding?.trim() || understandingFromRequest(input.request);
   const nextAction = nextActionFrom(input.documents, input.investigation, input.classification);
   const evidence = evidenceFrom(input.documents, input.evidence, input.investigation);
   const assessment = assessmentFrom(input.investigation);
+  const composed = replyFrom({
+    ...input,
+    understanding,
+    nextAction,
+  });
   return {
-    reply: replyFrom(input),
+    reply: composed.reply,
+    sections: composed.sections,
     understanding,
     evidence,
     assessment,
@@ -120,19 +139,183 @@ function replyFrom(input: {
   investigation: BillingInvestigation | null;
   message: string | null;
   classification: IssueClassification;
-}) {
-  if (input.message) return input.message;
+  request: string;
+  understanding: string;
+  nextAction: ConversationNextAction;
+  patientName?: string | null;
+}): { reply: string; sections: ConversationSection[] } {
+  if (input.message) {
+    const sections = warmFallbackSections(input.message, input.request, input.nextAction, input.patientName);
+    return { reply: formatSectionsAsReply(sections), sections };
+  }
   if (!input.investigation) {
-    return "I can look at this visit with you. Ask about a balance, a payment, or something that does not look right.";
+    const sections = warmFallbackSections(
+      "I can look at this visit with you. Ask about a balance, a payment, or something that does not look right.",
+      input.request,
+      input.nextAction,
+      input.patientName,
+    );
+    return { reply: formatSectionsAsReply(sections), sections };
   }
-  const parts = [...input.investigation.explanations];
-  if (input.investigation.missingInformation[0]) {
-    parts.push(input.investigation.missingInformation[0]);
+
+  const name = firstName(input.patientName);
+  const intent = intentSection(input.request, input.understanding, name);
+  const documents = documentsSection(input.investigation, input.documents);
+  const mismatch = mismatchSection(input.investigation);
+  const next = nextSection(input.nextAction, input.investigation, name);
+  const sections = [intent, documents, mismatch, next].filter((section): section is ConversationSection => Boolean(section));
+  return { reply: formatSectionsAsReply(sections), sections };
+}
+
+function intentSection(request: string, understanding: string, name: string | null): ConversationSection {
+  const ask = request.trim().replace(/\.$/, "") || understanding.replace(/^You want to check:\s*/i, "").replace(/\.$/, "");
+  const lead = name
+    ? `${name}, thanks for asking about this — medical bills are confusing enough without having to decode every line.`
+    : "Thanks for asking about this — medical bills are confusing enough without having to decode every line.";
+  return {
+    id: "intent",
+    title: "What you needed help with",
+    body: `${lead} You wanted help with: ${ask}.`,
+  };
+}
+
+function documentsSection(
+  investigation: BillingInvestigation,
+  documents: ConversationDocument[],
+): ConversationSection | null {
+  const facts = investigation.explanations.map((item) => item.trim()).filter(Boolean);
+  if (facts.length === 0 && documents.length === 0) {
+    return {
+      id: "documents",
+      title: "What your documents show",
+      body: "I don’t have a bill, EOB, or receipt on this visit yet, so I can’t verify amounts from paperwork.",
+    };
   }
-  if (parts.length === 0) {
-    return FINDING_LABELS[input.investigation.finding] ?? "I compared the records on this visit.";
+  if (facts.length === 0) {
+    return {
+      id: "documents",
+      title: "What your documents show",
+      body: `I can see ${documentKindList(documents)} on this visit, but I still need a clearer read of the amounts before I can explain them with confidence.`,
+    };
   }
-  return parts.join(" ");
+  const listed = facts.length === 1 ? facts[0]! : facts.map((fact) => `• ${fact}`).join("\n");
+  return {
+    id: "documents",
+    title: "What your documents show",
+    body: `Here’s what the uploaded paperwork indicates so far:\n${listed}`,
+  };
+}
+
+function mismatchSection(investigation: BillingInvestigation): ConversationSection | null {
+  if (investigation.finding === "matches_available_records") {
+    return {
+      id: "mismatch",
+      title: "Where things don’t line up",
+      body: "From what’s on file, the amounts I can check look consistent. That doesn’t mean the case is closed — it only means I didn’t find a clear conflict in these documents.",
+    };
+  }
+  if (investigation.finding === "possible_discrepancy") {
+    const missing = investigation.missingInformation.map((item) => item.trim()).filter(Boolean);
+    const followUp =
+      missing.length > 0
+        ? missing.join(" ")
+        : "It’s worth a closer look before you treat any balance as settled.";
+    return {
+      id: "mismatch",
+      title: "Where things don’t line up",
+      body: `I found a possible mismatch in those documents. ${followUp}`,
+    };
+  }
+  const missing = investigation.missingInformation.map((item) => item.trim()).filter(Boolean);
+  if (missing.length === 0) {
+    return {
+      id: "mismatch",
+      title: "Where things don’t line up",
+      body: "I can’t confirm a mismatch yet — I’m missing a piece that would let me compare the numbers side by side.",
+    };
+  }
+  const listed = missing.length === 1 ? missing[0]! : missing.map((item) => `• ${item}`).join("\n");
+  return {
+    id: "mismatch",
+    title: "Where things don’t line up",
+    body: `I can’t pin down a clear mismatch yet because key information is still missing:\n${listed}`,
+  };
+}
+
+function nextSection(
+  nextAction: ConversationNextAction,
+  investigation: BillingInvestigation,
+  name: string | null,
+): ConversationSection {
+  const lead = name ? `${name}, the` : "The";
+  if (nextAction.kind === "upload_eob") {
+    return {
+      id: "next",
+      title: "Clear next step",
+      body: `${lead} clearest next step is to upload the insurer’s explanation of benefits (EOB). Once that’s here, I can check whether the balance matches what insurance assigned to you.`,
+    };
+  }
+  if (nextAction.kind === "upload_receipt") {
+    return {
+      id: "next",
+      title: "Clear next step",
+      body: `${lead} clearest next step is to upload a payment receipt. That lets me check whether a payment was applied against this visit.`,
+    };
+  }
+  if (nextAction.kind === "upload_bill") {
+    return {
+      id: "next",
+      title: "Clear next step",
+      body: `${lead} clearest next step is to upload a bill or statement for this visit. With that on file, I can walk through the amounts with you.`,
+    };
+  }
+  if (investigation.missingInformation[0]) {
+    return {
+      id: "next",
+      title: "Clear next step",
+      body: `Next, it would help to add whatever fills this gap: ${investigation.missingInformation[0]} I’m here to re-check as soon as it’s uploaded.`,
+    };
+  }
+  return {
+    id: "next",
+    title: "Clear next step",
+    body: "No extra document is required right now. If something still feels off, tell me which amount or line looks wrong and I’ll dig into that with you.",
+  };
+}
+
+function warmFallbackSections(
+  message: string,
+  request: string,
+  nextAction: ConversationNextAction,
+  patientName?: string | null,
+): ConversationSection[] {
+  const name = firstName(patientName);
+  const intent = intentSection(request, understandingFromRequest(request), name);
+  const documents: ConversationSection = {
+    id: "documents",
+    title: "What your documents show",
+    body: message,
+  };
+  const next: ConversationSection =
+    nextAction.kind === "none"
+      ? {
+          id: "next",
+          title: "Clear next step",
+          body: "Ask about a balance, a payment, or a line that doesn’t look right, and I’ll take it from there.",
+        }
+      : nextSection(nextAction, { finding: "insufficient_information", explanations: [], missingInformation: [], assumptions: [] }, name);
+  return [intent, documents, next];
+}
+
+function formatSectionsAsReply(sections: ConversationSection[]) {
+  return sections.map((section) => `${section.title}\n${section.body}`).join("\n\n");
+}
+
+function firstName(patientName?: string | null) {
+  const trimmed = patientName?.trim();
+  if (!trimmed) return null;
+  const part = trimmed.split(/\s+/)[0] ?? "";
+  return part || null;
 }
 
 function assessmentFrom(investigation: BillingInvestigation | null): ConversationAssessment {

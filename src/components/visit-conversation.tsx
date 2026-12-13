@@ -12,8 +12,15 @@ const PROCESSING_STAGES = [
   "Writing a reply…",
 ] as const;
 
+type ConversationSection = {
+  id: string;
+  title: string;
+  body: string;
+};
+
 type ConversationTurn = {
   reply: string;
+  sections?: ConversationSection[];
   understanding: string;
   evidence: Array<{
     documentId: string | null;
@@ -202,7 +209,8 @@ export function VisitConversation({ visitId }: { visitId: string }) {
               <ChatBubble
                 key={row.id}
                 row={row}
-                turn={index === messages.length - 1 && row.role === "assistant" && !pending ? row.turn : null}
+                turn={row.role === "assistant" ? row.turn : null}
+                showReview={index === messages.length - 1 && row.role === "assistant" && !pending}
               />
             ))}
             {optimisticUser ? (
@@ -286,19 +294,48 @@ export function VisitConversation({ visitId }: { visitId: string }) {
 function ChatBubble({
   row,
   turn,
+  showReview = false,
 }: {
   row: ConversationMessage;
   turn?: ConversationTurn | null;
+  showReview?: boolean;
 }) {
   const assistant = row.role === "assistant";
+  const sections = turn?.sections?.length ? turn.sections : null;
   return (
     <div className={assistant ? "conversation-bubble assistant" : "conversation-bubble user"}>
       <span className="conversation-speaker">
         {assistant ? <AllyMark className="ally-mark-inline" /> : null}
         <span className="eyebrow">{assistant ? "Ally" : "You"}</span>
       </span>
-      <p>{row.content}</p>
-      {turn ? <ConversationTurnView turn={turn} /> : null}
+      {sections ? <AllyReplySections sections={sections} nextAction={turn?.nextAction ?? null} /> : <p className="ally-reply-plain">{row.content}</p>}
+      {showReview && turn ? <ConversationTurnView turn={turn} /> : null}
+    </div>
+  );
+}
+
+function AllyReplySections({
+  sections,
+  nextAction,
+}: {
+  sections: ConversationSection[];
+  nextAction: ConversationTurn["nextAction"] | null;
+}) {
+  return (
+    <div className="ally-reply-sections">
+      {sections.map((section) => (
+        <section key={section.id} className="ally-reply-section">
+          <h3>{section.title}</h3>
+          {section.body.split("\n").map((line, index) => (
+            <p key={`${section.id}-${index}`}>{line}</p>
+          ))}
+          {section.id === "next" && nextAction?.href ? (
+            <p>
+              <a href={nextAction.href}>{nextAction.label}</a>
+            </p>
+          ) : null}
+        </section>
+      ))}
     </div>
   );
 }

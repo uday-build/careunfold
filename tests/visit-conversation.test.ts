@@ -158,12 +158,22 @@ describe("visit conversation", () => {
     expect(assistant.turn.visitFactsChanged).toBe(false);
     expect(assistant.turn.nextAction.kind).toBe("upload_eob");
     expect(assistant.turn.evidence[0].filename).toBe("facility-statement.pdf");
+    expect(assistant.turn.sections.map((section: { id: string }) => section.id)).toEqual([
+      "intent",
+      "documents",
+      "mismatch",
+      "next",
+    ]);
+    expect(assistant.content).toContain("What you needed help with");
+    expect(assistant.content).toContain("Clear next step");
     expect(assistant.content).toContain("EOB");
+    expect(assistant.content).toContain("Avery");
     const visit = await api(ctx, `/api/visits/${created.data.visit.id}`, { cookie: account.cookie });
     expect(visit.data.visit.reason).toBeNull();
     const again = await api(ctx, `/api/visits/${created.data.visit.id}/conversation`, { cookie: account.cookie });
     expect(again.data.conversation.messages).toHaveLength(2);
     expect(again.data.conversation.opener).toContain("$1,300.00 remaining");
+    expect(again.data.conversation.opener).toContain("Avery");
   });
 
   it("lets the member edit the current understanding without changing the visit", async () => {
@@ -209,14 +219,25 @@ describe("visit conversation composition", () => {
       },
       evidence: [],
       message: null,
+      patientName: "Avery Quinn",
     });
     expect(turn.nextAction.kind).toBe("upload_eob");
     expect(turn.visitFactsChanged).toBe(false);
+    expect(turn.sections).toHaveLength(4);
+    expect(turn.sections[0]?.title).toBe("What you needed help with");
+    expect(turn.sections[0]?.body).toContain("Avery");
+    expect(turn.sections[1]?.title).toBe("What your documents show");
+    expect(turn.sections[1]?.body).toContain("$1,300 remaining");
+    expect(turn.sections[2]?.title).toBe("Where things don’t line up");
+    expect(turn.sections[3]?.title).toBe("Clear next step");
+    expect(turn.sections[3]?.body).toContain("explanation of benefits");
+    expect(turn.reply).toContain("What you needed help with");
     expect(visitConversationOpener({
       visitDate: "2026-09-14",
       provider: "Cedar Medical",
       documents: [{ id: "doc-1", kind: "bill", filename: "statement.pdf" }],
       remainingCents: 130000,
-    })).toBe("I found a bill for September 14 showing $1,300.00 remaining. What would you like to check?");
+      patientName: "Avery Quinn",
+    })).toBe("Avery, I found a bill for September 14 showing $1,300.00 remaining. What would you like to check?");
   });
 });

@@ -843,6 +843,7 @@ export async function postVisitConversationMessage(ctx: AppContext, actor: Actor
     investigation: asked.investigation,
     evidence: asked.evidence,
     message: asked.message,
+    patientName: visitSummary(loaded.row, loaded.person).patientName,
   });
   const now = ctx.now();
   await ctx.db.insert(visitConversationMessage).values([
@@ -968,6 +969,7 @@ async function conversationView(
         provider: visit.provider,
         documents: loaded.documents,
         remainingCents: lastTurn?.remainingCents ?? null,
+        patientName: visit.patientName,
       }),
       starters: [...VISIT_ASK_STARTERS],
       identity: "Ally reads the documents on this visit. It can be wrong. It does not send anything for you, and it does not change visit records unless you confirm a separate action.",
@@ -984,12 +986,12 @@ async function conversationView(
 
 function askRouteMessage(classification: IssueClassification) {
   if (classification.route === "needs_confirmation") {
-    return "The classifier is not sure what this is about. Try a more specific question, such as “explain this charge” or “a payment is missing.”";
+    return "I’m not sure what you need yet. Try a more specific question, such as “explain this charge” or “a payment is missing,” and I’ll dig in with you.";
   }
   if (classification.route === "track") {
-    return "Correction tracking is not stored as a case yet. Ask about the charge or a missing payment if you want the records compared.";
+    return "I can’t store correction tracking as a case yet. Ask about the charge or a missing payment if you want me to compare the records with you.";
   }
-  return "This does not look like a charge to explain, a missing payment, or a correction to track.";
+  return "This doesn’t look like a charge to explain, a missing payment, or a correction to track. Tell me which amount feels off and we can start there.";
 }
 
 async function loadVisitDocumentFiles(ctx: AppContext, visitId: string) {
