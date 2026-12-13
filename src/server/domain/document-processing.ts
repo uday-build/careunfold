@@ -65,6 +65,7 @@ async function processOneDocument(ctx: AppContext, visitId: string, documentId: 
           mimeType: row.mimeType,
           bytes: stored.bytes,
           kind,
+          revisionState: classified.revision_state,
         });
       } catch {
         // Classification still stands if extraction fails.

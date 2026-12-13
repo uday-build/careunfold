@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { HttpError } from "../http/errors";
+import { CLAIM_EXTRACTION_PROMPT } from "./claim-extraction-prompt";
 import { fileContentPart, openRouterChat, openRouterModels, openRouterPrivacy, parseJsonObject } from "./openrouter";
 
 const money = z.string().trim().nullable();
@@ -41,7 +42,34 @@ export type ClaimExtractRequest = {
   mimeType: string;
   bytes: Uint8Array;
   kind?: string;
+  revisionState?: string;
 };
+
+/** Translates CareUnfold's stored document kind into the classifier vocabulary the extraction prompt expects. */
+export function upstreamClassification(kind: string | undefined, revisionState: string | undefined) {
+  if (kind === "adjusted_bill") return { documentType: "bill", revisionState: "revised" };
+  if (kind === "bill" || kind === "eob" || kind === "receipt") return { documentType: kind, revisionState: revisionState ?? "unknown" };
+  return { documentType: kind ?? "unknown", revisionState: revisionState ?? "unknown" };
+}
+
+// The prompt's field vocabulary is richer than this schema; these notes pin where each concept lands.
+function extractionRequestText(input: ClaimExtractRequest) {
+  const upstream = upstreamClassification(input.kind, input.revisionState);
+  return [
+    "Upstream classification:",
+    `- document_type: ${upstream.documentType}`,
+    `- revision_state: ${upstream.revisionState}`,
+    "",
+    "Output schema notes:",
+    "- planPaidUsd holds insurancePaidUsd: the amount explicitly paid by the insurer or health plan.",
+    "- visitDate is the service date (or service period start date), never the statement, processing, or payment date.",
+    "- accountNumber is the provider account number.",
+    '- documentKind echoes the supplied classification: "adjusted_bill" for a revised bill, otherwise the supplied document_type.',
+    "- totals hold document-level amounts as printed; serviceLines hold only explicitly printed service lines with their own amounts.",
+    "- statementBalanceUsd comes only from a provider statement, never from an EOB. amountPaidUsd comes only from a completed payment.",
+    "- Concepts the prompt defines that this schema has no field for are out of scope for this output; do not add fields.",
+  ].join("\n");
+}
 
 export async function extractClaimEvidence(input: ClaimExtractRequest): Promise<ExtractedClaimFields> {
     const { text } = await openRouterChat({
@@ -57,18 +85,11 @@ export async function extractClaimEvidence(input: ClaimExtractRequest): Promise<
       },
     },
     messages: [
-      {
-        role: "system",
-        content:
-          "You extract printed values for the household to review. You do not give billing advice or act for the member. Extract billing evidence from a medical bill, adjusted bill, explanation of benefits, receipt, or similar claim document. Return patient name, provider, dates, claim or account references, service lines, and amounts. Use null or empty arrays when a field is not clearly present. Do not invent amounts, dates, names, or claim numbers. Dates must be YYYY-MM-DD. Money must be USD dollars as decimal strings such as 75.00, never integer cents. For a receipt, put the amount received in amountPaidUsd. For a bill or statement, put the amount the provider currently asks the patient to pay in statementBalanceUsd. For an EOB, put the patient responsibility total in memberResponsibilityUsd. If the document is a corrected or adjusted bill, set documentKind to adjusted_bill.",
-      },
+      { role: "system", content: CLAIM_EXTRACTION_PROMPT },
       {
         role: "user",
         content: [
-          {
-            type: "text",
-            text: `Extract the claim fields from this ${input.kind || "document"}. Leave a field null rather than guessing. The user will review the result.`,
-          },
+          { type: "text", text: extractionRequestText(input) },
           fileContentPart(input.filename, input.mimeType, input.bytes),
         ],
       },
