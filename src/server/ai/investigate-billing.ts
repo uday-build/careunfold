@@ -49,11 +49,22 @@ export type InvestigateBillingRequest = {
   priorDiscussion?: Array<{ role: "user" | "assistant"; content: string }>;
 };
 
+/** Drops identifiers and the provenance list, which the comparison does not need and should not see. */
+export function forInvestigation(extracted: ExtractedClaimFields): ExtractedClaimFields {
+  const { parties, ...rest } = extracted;
+  return {
+    ...rest,
+    evidence: null,
+    parties: parties ? { ...parties, memberId: null, groupNumber: null, transactionReference: null } : parties,
+  };
+}
+
 export async function investigateBilling(input: InvestigateBillingRequest): Promise<BillingInvestigation> {
   const computedTotals = reconcileClaimTotals(input.evidence);
   const { text } = await openRouterChat({
     model: openRouterModels().investigate,
-    provider: { ...openRouterPrivacy, only: ["anthropic"] },
+    // Do not pin only:anthropic — OpenRouter BYOK Anthropic keys can 401 and block local/CI investigate.
+    provider: openRouterPrivacy,
     reasoning: { effort: "high" },
     response_format: {
       type: "json_schema",
@@ -98,7 +109,7 @@ export async function investigateBilling(input: InvestigateBillingRequest): Prom
           classifiedAs: ISSUE_LABELS[input.classification.issue],
           classificationConfidence: input.classification.confidence,
           visit: input.visit,
-          extractedEvidence: input.evidence,
+          extractedEvidence: input.evidence.map((row) => ({ ...row, extracted: forInvestigation(row.extracted) })),
           precomputedTotalsCents: computedTotals,
           planPassages: input.planPassages,
           priorDiscussion: input.priorDiscussion ?? [],

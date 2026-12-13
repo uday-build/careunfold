@@ -6,7 +6,6 @@ import { authClient } from "@/lib/auth-client";
 import { api } from "@/lib/api";
 import { TextField } from "@/components/shell";
 import { DocumentOptionalDetails, DocumentTrustNote } from "@/components/document-upload";
-import { DOCUMENT_KINDS } from "@/server/domain/validation";
 
 export function InvitationActions({ invitation }: { invitation: { id: string; status: string } | null }) {
   const router = useRouter();
@@ -199,7 +198,6 @@ export function PrivacyCard({ privacyRequests }: { privacyRequests: Array<{ id: 
 export function DocumentUploadForm({
   visitId,
   storageConfigured,
-  initialKind = "bill",
 }: {
   visitId: string;
   storageConfigured: boolean;
@@ -209,7 +207,6 @@ export function DocumentUploadForm({
   const [message, setMessage] = useState("");
   const [pending, setPending] = useState(false);
   const [fileCount, setFileCount] = useState(0);
-  const [kind, setKind] = useState(DOCUMENT_KINDS.some((item) => item.value === initialKind) ? initialKind : "bill");
   const [detailsKey, setDetailsKey] = useState(0);
   if (!storageConfigured) {
     return <p className="muted">Visit details are saved. Document storage is not configured yet.</p>;
@@ -234,7 +231,11 @@ export function DocumentUploadForm({
           setMessage("We couldn't reach CareUnfold. Nothing was stored.");
           return;
         }
-        const data = (await response.json()) as { documents?: Array<{ id: string }>; error?: { message: string } };
+        const data = (await response.json()) as {
+          documents?: Array<{ id: string }>;
+          processing?: boolean;
+          error?: { message: string };
+        };
         setPending(false);
         if (!response.ok) {
           setMessage(data.error?.message ?? "The documents were not stored.");
@@ -242,17 +243,15 @@ export function DocumentUploadForm({
         }
         form.reset();
         setFileCount(0);
-        setKind("bill");
         setDetailsKey((current) => current + 1);
+        setMessage(
+          data.processing
+            ? "Uploaded. CareUnfold is sorting these files in the background and will message you when they are ready."
+            : "Uploaded.",
+        );
         router.refresh();
       }}
     >
-      <label htmlFor="kind">Document type</label>
-      <select id="kind" name="kind" required value={kind} onChange={(event) => setKind(event.target.value)}>
-        {DOCUMENT_KINDS.map((item) => (
-          <option key={item.value} value={item.value}>{item.label}</option>
-        ))}
-      </select>
       <label htmlFor="file">Files (PDF or image, 4 MB or smaller each)</label>
       <input
         id="file"
@@ -263,10 +262,12 @@ export function DocumentUploadForm({
         required
         onChange={(event) => setFileCount(event.currentTarget.files?.length ?? 0)}
       />
-      <p className="muted">Select more than one file of the same type, such as two facility bills. To add an adjusted bill, choose Adjusted bill and upload it separately.</p>
+      <p className="muted">
+        Upload every bill, EOB, receipt, or visit summary together. CareUnfold classifies each file in the background — you do not need to pick a type.
+      </p>
       {fileCount > 1 ? <p role="status">{fileCount} files selected.</p> : null}
       <DocumentTrustNote />
-      <DocumentOptionalDetails key={detailsKey} showEob={kind !== "eob"} />
+      <DocumentOptionalDetails key={detailsKey} showEob={false} />
       {message ? <p role="status">{message}</p> : null}
       <button className="primary" type="submit" disabled={pending}>
         {pending ? "Uploading" : fileCount > 1 ? `Upload ${fileCount} files` : "Upload"}

@@ -1,25 +1,66 @@
 import { z } from "zod";
 import { HttpError } from "../http/errors";
+import { CLAIM_EXTRACTION_PROMPT } from "./claim-extraction-prompt";
 import { fileContentPart, openRouterChat, openRouterModels, openRouterPrivacy, parseJsonObject } from "./openrouter";
 
+export const EXTRACTION_STATUSES = ["complete", "partial", "failed", "requires_review"] as const;
+export const FIELD_STATUSES = ["extracted", "not_present", "unreadable", "ambiguous", "conflicting", "not_applicable"] as const;
+export const AMOUNT_SCOPES = ["document", "account", "claim", "service_line", "transaction", "benefit_period", "unknown"] as const;
+export const TRANSACTION_STATUSES = ["completed", "pending", "failed", "reversed", "refunded", "unknown"] as const;
+export const EXTRACTION_ISSUE_CODES = [
+  "classification_conflict",
+  "multiple_documents",
+  "conflicting_totals",
+  "duplicate_service_lines",
+  "conflicting_patient_identifiers",
+  "unclear_claim_association",
+  "missing_pages",
+  "misaligned_columns",
+  "conflicting_dates",
+  "multiple_statement_balances",
+  "unclear_amount_scope",
+  "unsupported_currency",
+  "ambiguous_currency",
+  "other",
+] as const;
+
 const money = z.string().trim().nullable();
+const text = z.string().trim().nullable();
+// Fields beyond the original contract are optional so older fixtures and stored results stay valid.
+const extra = <T extends z.ZodTypeAny>(schema: T) => schema.nullable().optional();
+const extraMoney = extra(z.string().trim());
+const extraText = extra(z.string().trim());
 
 export const extractedClaimSchema = z.object({
-  patientName: z.string().trim().nullable(),
-  providerName: z.string().trim().nullable(),
-  visitDate: z.string().trim().nullable(),
-  claimNumber: z.string().trim().nullable(),
-  accountNumber: z.string().trim().nullable(),
+  patientName: text,
+  providerName: text,
+  visitDate: text,
+  claimNumber: text,
+  accountNumber: text,
   documentKind: z.enum(["bill", "adjusted_bill", "eob", "receipt", "other"]).nullable(),
   serviceLines: z
     .array(
       z.object({
-        description: z.string().trim().nullable(),
-        serviceDate: z.string().trim().nullable(),
+        description: text,
+        serviceDate: text,
         billedAmountUsd: money,
         allowedAmountUsd: money,
         planPaidUsd: money,
         memberResponsibilityUsd: money,
+        serviceEndDate: extraText,
+        claimNumber: extraText,
+        procedureCode: extraText,
+        modifiers: extra(z.array(z.string().trim())),
+        revenueCode: extraText,
+        units: extraText,
+        adjustmentUsd: extraMoney,
+        deductibleUsd: extraMoney,
+        copayUsd: extraMoney,
+        coinsuranceUsd: extraMoney,
+        nonCoveredAmountUsd: extraMoney,
+        patientPaidUsd: extraMoney,
+        status: extraText,
+        remarkCodes: extra(z.array(z.string().trim())),
       }),
     )
     .nullable(),
@@ -30,8 +71,85 @@ export const extractedClaimSchema = z.object({
       memberResponsibilityUsd: money,
       amountPaidUsd: money.optional(),
       statementBalanceUsd: money.optional(),
+      allowedAmountUsd: extraMoney,
+      contractualAdjustmentUsd: extraMoney,
+      otherAdjustmentUsd: extraMoney,
+      otherAdjustmentDescription: extraText,
+      secondaryInsurancePaidUsd: extraMoney,
+      deductibleUsd: extraMoney,
+      copayUsd: extraMoney,
+      coinsuranceUsd: extraMoney,
+      nonCoveredAmountUsd: extraMoney,
+      patientPaidUsd: extraMoney,
+      previousBalanceUsd: extraMoney,
+      creditAmountUsd: extraMoney,
+      refundAmountUsd: extraMoney,
+      refundStatus: extraText,
     })
     .nullable(),
+  extractionStatus: extra(z.enum(EXTRACTION_STATUSES)),
+  parties: extra(
+    z.object({
+      subscriberName: text,
+      guarantorName: text,
+      billingEntityName: text,
+      renderingProviderName: text,
+      insurerName: text,
+      memberId: text,
+      groupNumber: text,
+      statementNumber: text,
+      invoiceNumber: text,
+      transactionReference: text,
+    }),
+  ),
+  dates: extra(
+    z.object({
+      serviceStartDate: text,
+      serviceEndDate: text,
+      statementDate: text,
+      dueDate: text,
+      claimSubmissionDate: text,
+      processedDate: text,
+      paymentDate: text,
+      issueDate: text,
+    }),
+  ),
+  transactions: extra(
+    z.array(
+      z.object({
+        date: text,
+        amountUsd: money,
+        status: z.enum(TRANSACTION_STATUSES),
+        methodCategory: text,
+        reference: text,
+        appliesTo: text,
+      }),
+    ),
+  ),
+  evidence: extra(
+    z.array(
+      z.object({
+        fieldPath: z.string().trim(),
+        page: z
+          .number()
+          .int()
+          .nullable()
+          .transform((value) => (value !== null && value >= 1 ? value : null)),
+        label: text,
+        printedValue: text,
+        scope: z.enum(AMOUNT_SCOPES),
+        status: z.enum(FIELD_STATUSES),
+      }),
+    ),
+  ),
+  issues: extra(
+    z.array(
+      z.object({
+        code: z.enum(EXTRACTION_ISSUE_CODES),
+        detail: z.string().trim().transform((value) => value.slice(0, 300)),
+      }),
+    ),
+  ),
 });
 
 export type ExtractedClaimFields = z.infer<typeof extractedClaimSchema>;
@@ -41,10 +159,39 @@ export type ClaimExtractRequest = {
   mimeType: string;
   bytes: Uint8Array;
   kind?: string;
+  revisionState?: string;
 };
 
+/** Translates CareUnfold's stored document kind into the classifier vocabulary the extraction prompt expects. */
+export function upstreamClassification(kind: string | undefined, revisionState: string | undefined) {
+  if (kind === "adjusted_bill") return { documentType: "bill", revisionState: "revised" };
+  if (kind === "bill" || kind === "eob" || kind === "receipt") return { documentType: kind, revisionState: revisionState ?? "unknown" };
+  return { documentType: kind ?? "unknown", revisionState: revisionState ?? "unknown" };
+}
+
+// The prompt's field vocabulary differs from this schema in a few places; these notes pin where each concept lands.
+function extractionRequestText(input: ClaimExtractRequest) {
+  const upstream = upstreamClassification(input.kind, input.revisionState);
+  return [
+    "Upstream classification:",
+    `- document_type: ${upstream.documentType}`,
+    `- revision_state: ${upstream.revisionState}`,
+    "",
+    "Output schema notes:",
+    "- planPaidUsd holds insurancePaidUsd: the amount explicitly paid by the primary insurer or health plan.",
+    "- visitDate is the service date (or service period start date), never the statement, processing, or payment date.",
+    "- providerName is the provider named on the document; billing entity and rendering provider also go in parties when printed separately.",
+    "- accountNumber is the provider account number.",
+    '- documentKind echoes the supplied classification: "adjusted_bill" for a revised bill, otherwise the supplied document_type.',
+    "- totals hold document-level amounts as printed. serviceLines hold only explicitly printed lines with their own amounts; set claimNumber on a line only when the document associates it.",
+    "- statementBalanceUsd comes only from a provider statement, never from an EOB. amountPaidUsd comes only from a completed payment.",
+    "- transactions hold individual payments, refunds, or reversals with their printed status.",
+    "- evidence records the source of material values; issues record classification_conflict, multiple_documents, and other inconsistencies.",
+  ].join("\n");
+}
+
 export async function extractClaimEvidence(input: ClaimExtractRequest): Promise<ExtractedClaimFields> {
-    const { text } = await openRouterChat({
+  const { text } = await openRouterChat({
     model: openRouterModels().extract,
     provider: { ...openRouterPrivacy, only: ["google-vertex", "google-ai-studio"] },
     plugins: input.mimeType === "application/pdf" ? [{ id: "file-parser", pdf: { engine: "native" } }] : undefined,
@@ -57,18 +204,11 @@ export async function extractClaimEvidence(input: ClaimExtractRequest): Promise<
       },
     },
     messages: [
-      {
-        role: "system",
-        content:
-          "You extract printed values for the household to review. You do not give billing advice or act for the member. Extract billing evidence from a medical bill, adjusted bill, explanation of benefits, receipt, or similar claim document. Return patient name, provider, dates, claim or account references, service lines, and amounts. Use null or empty arrays when a field is not clearly present. Do not invent amounts, dates, names, or claim numbers. Dates must be YYYY-MM-DD. Money must be USD dollars as decimal strings such as 75.00, never integer cents. For a receipt, put the amount received in amountPaidUsd. For a bill or statement, put the amount the provider currently asks the patient to pay in statementBalanceUsd. For an EOB, put the patient responsibility total in memberResponsibilityUsd. If the document is a corrected or adjusted bill, set documentKind to adjusted_bill.",
-      },
+      { role: "system", content: CLAIM_EXTRACTION_PROMPT },
       {
         role: "user",
         content: [
-          {
-            type: "text",
-            text: `Extract the claim fields from this ${input.kind || "document"}. Leave a field null rather than guessing. The user will review the result.`,
-          },
+          { type: "text", text: extractionRequestText(input) },
           fileContentPart(input.filename, input.mimeType, input.bytes),
         ],
       },
@@ -81,53 +221,133 @@ export async function extractClaimEvidence(input: ClaimExtractRequest): Promise<
   return parsed.data;
 }
 
-const claimJsonSchema = {
-  type: "object",
-  additionalProperties: false,
-  required: [
-    "patientName",
-    "providerName",
-    "visitDate",
-    "claimNumber",
-    "accountNumber",
-    "documentKind",
-    "serviceLines",
-    "totals",
-  ],
-  properties: {
-    patientName: { type: ["string", "null"] },
-    providerName: { type: ["string", "null"] },
-    visitDate: { type: ["string", "null"] },
-    claimNumber: { type: ["string", "null"] },
-    accountNumber: { type: ["string", "null"] },
-    documentKind: { type: ["string", "null"], enum: ["bill", "adjusted_bill", "eob", "receipt", "other", null] },
-    serviceLines: {
-      type: ["array", "null"],
-      items: {
-        type: "object",
-        additionalProperties: false,
-        required: ["description", "serviceDate", "billedAmountUsd", "allowedAmountUsd", "planPaidUsd", "memberResponsibilityUsd"],
-        properties: {
-          description: { type: ["string", "null"] },
-          serviceDate: { type: ["string", "null"] },
-          billedAmountUsd: { type: ["string", "null"] },
-          allowedAmountUsd: { type: ["string", "null"] },
-          planPaidUsd: { type: ["string", "null"] },
-          memberResponsibilityUsd: { type: ["string", "null"] },
-        },
-      },
-    },
-    totals: {
-      type: ["object", "null"],
-      additionalProperties: false,
-      required: ["billedAmountUsd", "planPaidUsd", "memberResponsibilityUsd", "amountPaidUsd", "statementBalanceUsd"],
-      properties: {
-        billedAmountUsd: { type: ["string", "null"] },
-        planPaidUsd: { type: ["string", "null"] },
-        memberResponsibilityUsd: { type: ["string", "null"] },
-        amountPaidUsd: { type: ["string", "null"] },
-        statementBalanceUsd: { type: ["string", "null"] },
-      },
-    },
+type JsonSchema = Record<string, unknown>;
+
+const nullableString: JsonSchema = { type: ["string", "null"] };
+const nullableEnum = (values: readonly string[]): JsonSchema => ({ type: ["string", "null"], enum: [...values, null] });
+const stringEnum = (values: readonly string[]): JsonSchema => ({ type: "string", enum: values });
+const stringArray: JsonSchema = { type: ["array", "null"], items: { type: "string" } };
+
+/** Strict structured outputs require every property to be listed as required; nullability carries optionality. */
+function strictObject(properties: Record<string, JsonSchema>, nullable = false): JsonSchema {
+  return {
+    type: nullable ? ["object", "null"] : "object",
+    additionalProperties: false,
+    required: Object.keys(properties),
+    properties,
+  };
+}
+
+function nullableStrings(...keys: string[]) {
+  return Object.fromEntries(keys.map((key) => [key, nullableString]));
+}
+
+export const claimJsonSchema = strictObject({
+  ...nullableStrings("patientName", "providerName", "visitDate", "claimNumber", "accountNumber"),
+  documentKind: nullableEnum(["bill", "adjusted_bill", "eob", "receipt", "other"]),
+  serviceLines: {
+    type: ["array", "null"],
+    items: strictObject({
+      ...nullableStrings(
+        "description",
+        "serviceDate",
+        "billedAmountUsd",
+        "allowedAmountUsd",
+        "planPaidUsd",
+        "memberResponsibilityUsd",
+        "serviceEndDate",
+        "claimNumber",
+        "procedureCode",
+        "revenueCode",
+        "units",
+        "adjustmentUsd",
+        "deductibleUsd",
+        "copayUsd",
+        "coinsuranceUsd",
+        "nonCoveredAmountUsd",
+        "patientPaidUsd",
+        "status",
+      ),
+      modifiers: stringArray,
+      remarkCodes: stringArray,
+    }),
   },
-};
+  totals: strictObject(
+    nullableStrings(
+      "billedAmountUsd",
+      "planPaidUsd",
+      "memberResponsibilityUsd",
+      "amountPaidUsd",
+      "statementBalanceUsd",
+      "allowedAmountUsd",
+      "contractualAdjustmentUsd",
+      "otherAdjustmentUsd",
+      "otherAdjustmentDescription",
+      "secondaryInsurancePaidUsd",
+      "deductibleUsd",
+      "copayUsd",
+      "coinsuranceUsd",
+      "nonCoveredAmountUsd",
+      "patientPaidUsd",
+      "previousBalanceUsd",
+      "creditAmountUsd",
+      "refundAmountUsd",
+      "refundStatus",
+    ),
+    true,
+  ),
+  extractionStatus: nullableEnum(EXTRACTION_STATUSES),
+  parties: strictObject(
+    nullableStrings(
+      "subscriberName",
+      "guarantorName",
+      "billingEntityName",
+      "renderingProviderName",
+      "insurerName",
+      "memberId",
+      "groupNumber",
+      "statementNumber",
+      "invoiceNumber",
+      "transactionReference",
+    ),
+    true,
+  ),
+  dates: strictObject(
+    nullableStrings(
+      "serviceStartDate",
+      "serviceEndDate",
+      "statementDate",
+      "dueDate",
+      "claimSubmissionDate",
+      "processedDate",
+      "paymentDate",
+      "issueDate",
+    ),
+    true,
+  ),
+  transactions: {
+    type: ["array", "null"],
+    items: strictObject({
+      ...nullableStrings("date", "amountUsd", "methodCategory", "reference", "appliesTo"),
+      status: stringEnum(TRANSACTION_STATUSES),
+    }),
+  },
+  evidence: {
+    type: ["array", "null"],
+    items: strictObject({
+      fieldPath: { type: "string" },
+      page: { type: ["integer", "null"] },
+      label: nullableString,
+      printedValue: nullableString,
+      scope: stringEnum(AMOUNT_SCOPES),
+      status: stringEnum(FIELD_STATUSES),
+    }),
+  },
+  issues: {
+    type: ["array", "null"],
+    items: strictObject({
+      code: stringEnum(EXTRACTION_ISSUE_CODES),
+      detail: { type: "string" },
+    }),
+  },
+});

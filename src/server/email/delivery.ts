@@ -10,7 +10,8 @@ export type EmailPurpose =
   | "invitation"
   | "access_request"
   | "access_approved"
-  | "access_denied";
+  | "access_denied"
+  | "documents_ready";
 
 export type OutboundEmail = {
   to: string;

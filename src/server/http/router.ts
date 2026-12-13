@@ -267,19 +267,37 @@ async function route(request: Request, ctx: AppContext, path: string, actor: Act
         bytes: new Uint8Array(await file.arrayBuffer()),
       });
     }
-    return json(
-      201,
-      await attachDocuments(ctx, requireActor(actor), visitDocuments[1], {
-        kind: form.get("kind"),
-        files,
-        details: {
-          dueOn: formText(form, "dueOn"),
-          statedProvider: formText(form, "statedProvider"),
-          memberNote: formText(form, "memberNote"),
-        },
-        companionFiles,
-      }),
-    );
+    const actorUser = requireActor(actor);
+    const attached = await attachDocuments(ctx, actorUser, visitDocuments[1], {
+      kind: form.get("kind"),
+      files,
+      details: {
+        dueOn: formText(form, "dueOn"),
+        statedProvider: formText(form, "statedProvider"),
+        memberNote: formText(form, "memberNote"),
+      },
+      companionFiles,
+    });
+    if (attached.processing && attached.pendingDocumentIds.length > 0) {
+      // Unit tests call processVisitDocumentBatch explicitly after installing mocks.
+      const inTest = process.env.VITEST === "true" || process.env.NODE_ENV === "test";
+      if (!inTest) {
+        const { processVisitDocumentBatch } = await import("../domain/document-processing");
+        const visitId = visitDocuments[1];
+        const documentIds = [...attached.pendingDocumentIds];
+        const actorUserId = actorUser.id;
+        const run = () => processVisitDocumentBatch(ctx, { visitId, documentIds, actorUserId });
+        try {
+          const { after } = await import("next/server");
+          after(() => {
+            void run();
+          });
+        } catch {
+          void run();
+        }
+      }
+    }
+    return json(201, attached);
   }
   const visitMatch = path.match(/^\/api\/(?:visits|cases)\/([^/]+)$/);
   if (visitMatch && request.method === "GET") {
